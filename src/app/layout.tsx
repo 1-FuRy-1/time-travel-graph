@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Alegreya_Sans, STIX_Two_Text } from "next/font/google";
 import "katex/dist/katex.min.css";
+import { DriveProvider } from "@/lib/drive/context";
 import "./globals.css";
 
 const stixTwoText = STIX_Two_Text({
@@ -32,7 +33,7 @@ export default function RootLayout({
       className={`${stixTwoText.variable} ${alegreyaSans.variable} h-full antialiased`}
     >
       <body className="h-full overflow-hidden bg-[#070B16] text-[#E8ECF5]">
-        {children}
+        <DriveProvider>{children}</DriveProvider>
       </body>
     </html>
   );
