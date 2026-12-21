@@ -1,3 +1,4 @@
+import type { MergeGraphInput } from "@/types/drive";
 import type {
   ConceptEdge,
   ConceptGraph,
@@ -300,4 +301,170 @@ export function applyMergePlan(
   const graph = buildValidDAG(Array.from(nodeMap.values()), combinedEdges);
 
   return { chunks: combinedChunks, graph };
+}
+
+function prefixId(id: string, prefix: string): string {
+  return id.startsWith(prefix) ? id : `${prefix}${id}`;
+}
+
+/**
+ * Idempotently prefixes all node IDs, edge IDs, edge endpoints, and chunk IDs
+ * in an extracted slice with `${sourceId}__` so attached PDFs never collide.
+ */
+export function prefixSliceGraph(
+  graph: ConceptGraph,
+  chunks: DocumentChunk[],
+  sourceId: string
+): { graph: ConceptGraph; chunks: DocumentChunk[] } {
+  const prefix = `${sourceId}__`;
+
+  const prefixedChunks: DocumentChunk[] = chunks.map((chunk) => ({
+    ...chunk,
+    id: prefixId(chunk.id, prefix),
+    docId: sourceId,
+  }));
+
+  const prefixedNodes: ConceptNode[] = graph.nodes.map((node) => ({
+    ...node,
+    id: prefixId(node.id, prefix),
+    sourceChunkIds: node.sourceChunkIds.map((cid) => prefixId(cid, prefix)),
+  }));
+
+  const prefixedEdges: ConceptEdge[] = graph.edges.map((edge) => ({
+    ...edge,
+    id: prefixId(edge.id, prefix),
+    source: prefixId(edge.source, prefix),
+    target: prefixId(edge.target, prefix),
+  }));
+
+  return {
+    graph: { nodes: prefixedNodes, edges: prefixedEdges },
+    chunks: prefixedChunks,
+  };
+}
+
+/**
+ * Applies a MergePlan to lightweight graph inputs (nodes + edges only, no raw chunk text).
+ * - In `attach` mode: `graphs[0]` is treated as the existing graph whose node/edge/chunk IDs
+ *   remain untouched. Subsequent graphs (`i >= 1`) are prefixed by `${sourceId || id}__`.
+ *   If a merge pair selects a new-slice node over an existing node, the pair is automatically
+ *   flipped so the existing node ID always wins.
+ * - In `combine` mode: every graph is prefixed by `${sourceId || id}__`.
+ * - Returns `{ graph, nodeIdRedirects }` where `nodeIdRedirects` maps every dropped node ID
+ *   directly to its final surviving canonical node ID (for progress/explanation remapping).
+ */
+export function applyStatelessMergePlan(
+  graphs: MergeGraphInput[],
+  plan: MergePlan,
+  mode: "attach" | "combine"
+): { graph: ConceptGraph; nodeIdRedirects: Record<string, string> } {
+  const existingNodeIds = new Set<string>();
+  const nodeMap = new Map<string, Omit<ConceptNode, "depth">>();
+  let combinedEdges: ConceptEdge[] = [];
+
+  graphs.forEach((g, idx) => {
+    const keepUnprefixed = mode === "attach" && idx === 0;
+    const prefix = `${g.sourceId || g.id}__`;
+
+    for (const node of g.nodes) {
+      const nextId = keepUnprefixed ? node.id : prefixId(node.id, prefix);
+      if (keepUnprefixed) {
+        existingNodeIds.add(nextId);
+      }
+
+      nodeMap.set(nextId, {
+        id: nextId,
+        label: node.label,
+        shortSummary: node.shortSummary,
+        difficulty: node.difficulty,
+        origin: node.origin,
+        wikiQuery: node.wikiQuery,
+        sourceChunkIds: keepUnprefixed
+          ? [...node.sourceChunkIds]
+          : node.sourceChunkIds.map((cid) => prefixId(cid, prefix)),
+      });
+    }
+
+    for (const edge of g.edges) {
+      combinedEdges.push({
+        id: keepUnprefixed ? edge.id : prefixId(edge.id, prefix),
+        source: keepUnprefixed ? edge.source : prefixId(edge.source, prefix),
+        target: keepUnprefixed ? edge.target : prefixId(edge.target, prefix),
+        weight: edge.weight,
+        reason: edge.reason,
+      });
+    }
+  });
+
+  const redirectMap = new Map<string, string>();
+  const resolveId = (id: string): string => {
+    let current = id;
+    const seen = new Set<string>();
+    while (redirectMap.has(current) && !seen.has(current)) {
+      seen.add(current);
+      current = redirectMap.get(current)!;
+    }
+    return current;
+  };
+
+  for (const merge of plan.merges) {
+    let keepId = resolveId(merge.keepNodeId);
+    let dropId = resolveId(merge.dropNodeId);
+    if (keepId === dropId) continue;
+
+    // Enforce attach invariant: existing graph node ID always wins over a new-slice node ID
+    if (mode === "attach" && !existingNodeIds.has(keepId) && existingNodeIds.has(dropId)) {
+      const swap = keepId;
+      keepId = dropId;
+      dropId = swap;
+    }
+
+    const keepNode = nodeMap.get(keepId);
+    const dropNode = nodeMap.get(dropId);
+    if (!keepNode || !dropNode) continue;
+
+    const mergedChunkIds = Array.from(
+      new Set([...keepNode.sourceChunkIds, ...dropNode.sourceChunkIds])
+    );
+
+    const mergedOrigin =
+      keepNode.origin === "in_document" || dropNode.origin === "in_document"
+        ? "in_document"
+        : "external";
+
+    nodeMap.set(keepId, {
+      ...keepNode,
+      origin: mergedOrigin,
+      sourceChunkIds: mergedChunkIds,
+      wikiQuery: keepNode.wikiQuery ?? dropNode.wikiQuery,
+    });
+
+    combinedEdges = combinedEdges.map((edge) => ({
+      ...edge,
+      source: edge.source === dropId ? keepId : edge.source,
+      target: edge.target === dropId ? keepId : edge.target,
+    }));
+
+    nodeMap.delete(dropId);
+    redirectMap.set(dropId, keepId);
+  }
+
+  // Flatten redirect chains so every dropped ID points straight to its final surviving ID
+  const nodeIdRedirects: Record<string, string> = {};
+  for (const droppedId of redirectMap.keys()) {
+    nodeIdRedirects[droppedId] = resolveId(droppedId);
+  }
+
+  plan.crossEdges.forEach((ce, idx) => {
+    combinedEdges.push({
+      id: `cross-edge-${idx}`,
+      source: resolveId(ce.source),
+      target: resolveId(ce.target),
+      weight: ce.weight,
+      reason: ce.reason,
+    });
+  });
+
+  const graph = buildValidDAG(Array.from(nodeMap.values()), combinedEdges);
+  return { graph, nodeIdRedirects };
 }

@@ -1,36 +1,45 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Star Atlas — Time-Travel Knowledge Graph
 
-## Getting Started
+3D inverted-cone prerequisite tower and constrained explanation reader backed by **each user's own Google Drive** and their **own free Gemini API key** (BYOK — no server-side document database and no server-side `GEMINI_API_KEY` fallback).
 
-First, run the development server:
+## Architecture Overview
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+- **Storage (Browser ↔ Google Drive directly):** Uses the narrow `https://www.googleapis.com/auth/drive.file` scope. Each user stores:
+  - `index.json` — lightweight dashboard manifest of graphs
+  - `graph_<id>.json` — concept graph + chunks (loaded only when opening `/atlas/[id]`)
+  - `explanations_<id>.json` — cached constrained explanations (stored separately so generating one explanation never rewrites the graph)
+  - `progress_<id>.json` — per-concept timestamped mastery state (Last-Write-Wins so marking & unmarking sync across devices)
+  - Source PDFs — uploaded directly from browser to Drive (resumable upload for files > 5 MB)
+- **AI Processing (Stateless Backend):** Every AI route (`/api/verify-key`, `/api/ocr`, `/api/extract`, `/api/merge`, `/api/explain`) requires the user's single free Gemini API key (`x-user-api-key` header) from [Google AI Studio](https://aistudio.google.com/apikey). User keys and Google OAuth tokens are never stored, cached, or logged on the server.
+- **Demo Mode (`/demo`):** Works with zero sign-in and zero API key using `src/fixtures/sample-40.json`.
+
+## Required Environment Variables
+
+Create `.env.local` in `time-travel-graph/` with:
+
+```env
+NEXT_PUBLIC_GOOGLE_CLIENT_ID=your-oauth-web-client-id.apps.googleusercontent.com
+NEXT_PUBLIC_GOOGLE_PICKER_API_KEY=your-google-picker-api-key
+NEXT_PUBLIC_GOOGLE_APP_ID=123456789012
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+| Variable | Description |
+| :--- | :--- |
+| `NEXT_PUBLIC_GOOGLE_CLIENT_ID` | OAuth 2.0 Web Client ID for Google Identity Services (`drive.file` scope). Add your local/prod origins to Authorized JavaScript Origins. |
+| `NEXT_PUBLIC_GOOGLE_PICKER_API_KEY` | Google Cloud API Key with the **Google Picker API** enabled (restrict to HTTP referrers). |
+| `NEXT_PUBLIC_GOOGLE_APP_ID` | **Numeric Google Cloud Project Number** passed to `setAppId()` alongside `setOAuthToken()` so Google Picker works properly with the `drive.file` scope. |
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Development
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```bash
+npm install
+npm run dev
+```
 
-## Learn More
+## Verification
 
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+```bash
+npx tsc --noEmit
+npx tsx scripts/test-graph.ts
+npm run build
+```

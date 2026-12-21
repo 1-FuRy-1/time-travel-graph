@@ -108,7 +108,6 @@ export const IngestDocumentSchema = z.object({
 export type IngestDocumentInput = z.infer<typeof IngestDocumentSchema>;
 
 export const OcrRequestSchema = z.object({
-  documentHash: z.string().min(16).max(128).optional(), // SHA-256 of raw PDF bytes from browser
   pages: z
     .array(
       z.object({

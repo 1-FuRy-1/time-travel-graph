@@ -1,0 +1,168 @@
+import { NextRequest, NextResponse } from "next/server";
+import { UPLOAD_LIMITS } from "@/config/limits";
+import {
+  computeExplainCacheKey,
+  getCachedExplanation,
+  saveCachedExplanation,
+} from "@/lib/cache";
+import { getAncestorIds } from "@/lib/graph";
+import { generateConstrainedExplanation, MissingApiKeyError } from "@/lib/llm";
+import {
+  checkBurstRateLimit,
+  getRequiredUserApiKey,
+  isRequestBodyTooLarge,
+} from "@/lib/rate-limit";
+import { fetchWikipediaSummary } from "@/lib/wikipedia";
+import { ExplainRequestSchema } from "@/types/drive";
+import type { ConceptGraph, ConceptNode, ExplainResponse } from "@/types/graph";
+
+export const maxDuration = 60;
+
+export async function POST(req: NextRequest) {
+  const userApiKey = getRequiredUserApiKey(req);
+  if (!userApiKey) {
+    return NextResponse.json({ error: "MISSING_API_KEY" }, { status: 401 });
+  }
+
+  const rate = checkBurstRateLimit(req, "explain");
+  if (!rate.allowed) {
+    return NextResponse.json(
+      { code: "RATE_LIMITED", error: "Too many explanation requests. Please slow down." },
+      {
+        status: 429,
+        headers: { "Retry-After": String(rate.retryAfterSec) },
+      }
+    );
+  }
+
+  try {
+    const rawText = await req.text();
+    if (isRequestBodyTooLarge(Buffer.byteLength(rawText, "utf8"))) {
+      return NextResponse.json(
+        {
+          code: "PAYLOAD_TOO_LARGE",
+          error: `Explain payload exceeds ${UPLOAD_LIMITS.MAX_REQUEST_BODY_MB} MB limit.`,
+        },
+        { status: 413 }
+      );
+    }
+
+    let rawBody: unknown;
+    try {
+      rawBody = JSON.parse(rawText);
+    } catch {
+      return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+    }
+
+    const parsed = ExplainRequestSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: "Invalid explain request body", details: parsed.error.flatten() },
+        { status: 400 }
+      );
+    }
+
+    const { targetNode: rawTarget, topology, knownNodeIds, sourceChunks: rawChunks } = parsed.data;
+
+    const targetNode: ConceptNode = {
+      ...rawTarget,
+      depth: rawTarget.depth ?? 0,
+    };
+
+    const topologyGraph: ConceptGraph = {
+      nodes: topology.nodes.map((n) => ({ ...n, depth: n.depth ?? 0 })),
+      edges: topology.edges.map((e, idx) => ({
+        id: e.id ?? `edge-${idx}`,
+        source: e.source,
+        target: e.target,
+        weight: e.weight ?? 1,
+        reason: e.reason ?? "",
+      })),
+    };
+
+    const nodeById = new Map<string, ConceptNode>(topologyGraph.nodes.map((n) => [n.id, n]));
+    if (!nodeById.has(targetNode.id)) {
+      nodeById.set(targetNode.id, targetNode);
+      topologyGraph.nodes.push(targetNode);
+    }
+
+    // Intersect knownNodeIds strictly with topological ancestors server-side
+    const knownIdSet = new Set(knownNodeIds);
+    const ancestorIds = getAncestorIds(topologyGraph, targetNode.id);
+    const relevantKnownIds = ancestorIds.filter((aid) => knownIdSet.has(aid)).sort();
+    const missingIds = ancestorIds.filter((aid) => !knownIdSet.has(aid)).sort();
+
+    const knownNodes = relevantKnownIds
+      .map((nid) => nodeById.get(nid))
+      .filter((n): n is ConceptNode => Boolean(n));
+    const missingNodes = missingIds
+      .map((nid) => nodeById.get(nid))
+      .filter((n): n is ConceptNode => Boolean(n));
+
+    // Only keep chunks referenced by targetNode.sourceChunkIds
+    const referencedChunkIds = new Set(targetNode.sourceChunkIds);
+    const sourceChunks = rawChunks.filter((c) => referencedChunkIds.has(c.id));
+
+    const externalReference =
+      targetNode.origin === "external"
+        ? await fetchWikipediaSummary(targetNode.wikiQuery || targetNode.label)
+        : null;
+
+    // Cache strictly by server-computed SHA-256 of the actual explanation inputs
+    const cacheKey = computeExplainCacheKey({
+      targetNode: {
+        id: targetNode.id,
+        label: targetNode.label,
+        shortSummary: targetNode.shortSummary,
+        origin: targetNode.origin,
+      },
+      knownNodes: knownNodes.map((n) => ({ id: n.id, label: n.label, shortSummary: n.shortSummary })),
+      missingNodes: missingNodes.map((n) => ({
+        id: n.id,
+        label: n.label,
+        shortSummary: n.shortSummary,
+      })),
+      sourceChunks: sourceChunks.map((c) => ({ id: c.id, content: c.content })),
+      externalReference: externalReference
+        ? { title: externalReference.title, summary: externalReference.summary }
+        : null,
+    });
+
+    const cached = await getCachedExplanation(cacheKey);
+    if (cached) {
+      return NextResponse.json({ ...cached, cached: true }, { status: 200 });
+    }
+
+    const llmOutput = await generateConstrainedExplanation({
+      targetNode,
+      knownNodes,
+      missingNodes,
+      sourceChunks,
+      externalReference,
+      apiKey: userApiKey,
+    });
+
+    const result: ExplainResponse = {
+      targetNodeId: targetNode.id,
+      targetLabel: targetNode.label,
+      origin: targetNode.origin,
+      explanation: llmOutput.explanation,
+      analogy: llmOutput.analogy,
+      knownPrereqsUsed: llmOutput.knownPrereqsUsed,
+      missingPrereqsFlagged: llmOutput.missingPrereqsFlagged,
+      sourceChunks,
+      externalReference,
+      cached: false,
+    };
+
+    await saveCachedExplanation(cacheKey, result);
+    return NextResponse.json(result, { status: 200 });
+  } catch (error) {
+    if (error instanceof MissingApiKeyError) {
+      return NextResponse.json({ error: "MISSING_API_KEY" }, { status: 401 });
+    }
+    const message = error instanceof Error ? error.message : "Failed to generate explanation";
+    const status = /429|quota|rate limit/i.test(message) ? 429 : 500;
+    return NextResponse.json({ error: message }, { status });
+  }
+}
