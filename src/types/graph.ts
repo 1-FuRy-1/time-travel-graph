@@ -86,7 +86,6 @@ export const StoredDocumentSchema = z.object({
   createdAt: z.string(),
   chunks: z.array(DocumentChunkSchema),
   graph: ConceptGraphSchema,
-  understoodNodeIds: z.array(z.string()),
   explanationCache: z.record(z.string(), ExplainResponseSchema),
 });
 export type StoredDocument = z.infer<typeof StoredDocumentSchema>;

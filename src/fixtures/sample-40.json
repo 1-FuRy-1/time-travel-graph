@@ -1,0 +1,1021 @@
+{
+  "id": "sample-40",
+  "title": "Transformers & Deep Learning Foundations (40 Concepts)",
+  "contentHash": "sample-40-fixture-v1",
+  "pageRange": {
+    "startPage": 1,
+    "endPage": 18,
+    "totalDocumentPages": 18
+  },
+  "isDemo": true,
+  "createdAt": "2026-12-21T00:00:00.000Z",
+  "chunks": [
+    {
+      "id": "chunk-0",
+      "index": 0,
+      "sectionTitle": "Vectors & Inner Products",
+      "pageNumber": 1,
+      "content": "A vector represents magnitude and direction in $\\mathbb{R}^d$. The dot product $\\mathbf{a} \\cdot \\mathbf{b} = \\sum_i a_i b_i$ quantifies directional alignment."
+    },
+    {
+      "id": "chunk-1",
+      "index": 1,
+      "sectionTitle": "Matrix Operations",
+      "pageNumber": 2,
+      "content": "Linear layers multiply input vectors by learned weight matrices $W \\in \\mathbb{R}^{m \\times n}$ to project features into new subspaces."
+    },
+    {
+      "id": "chunk-2",
+      "index": 2,
+      "sectionTitle": "Probability & Distributions",
+      "pageNumber": 3,
+      "content": "A categorical distribution assigns probabilities $p_i \\ge 0$ summing to $1$. Softmax maps arbitrary logits to a valid probability distribution."
+    },
+    {
+      "id": "chunk-3",
+      "index": 3,
+      "sectionTitle": "Entropy & Cross-Entropy",
+      "pageNumber": 4,
+      "content": "Cross-entropy loss $L = -\\sum_i y_i \\log \\hat{p}_i$ measures how well predicted token probabilities match the true distribution."
+    },
+    {
+      "id": "chunk-4",
+      "index": 4,
+      "sectionTitle": "Calculus & Gradients",
+      "pageNumber": 5,
+      "content": "Backpropagation applies the chain rule across computation graphs to compute $\\nabla_\\theta L$ for every trainable parameter."
+    },
+    {
+      "id": "chunk-5",
+      "index": 5,
+      "sectionTitle": "Tokenization & Subwords",
+      "pageNumber": 6,
+      "content": "Byte-Pair Encoding (BPE) splits raw text into frequent subword tokens so rare words remain representable without exploding vocabulary size."
+    },
+    {
+      "id": "chunk-6",
+      "index": 6,
+      "sectionTitle": "Token Embeddings",
+      "pageNumber": 7,
+      "content": "An embedding table maps each token ID to a dense vector $e_t \\in \\mathbb{R}^{d_{\\text{model}}}$, trained end-to-end with the language model."
+    },
+    {
+      "id": "chunk-7",
+      "index": 7,
+      "sectionTitle": "Positional Encoding",
+      "pageNumber": 8,
+      "content": "Sinusoidal positional encodings add wavelength signals to embeddings so parallel attention layers know token order."
+    },
+    {
+      "id": "chunk-8",
+      "index": 8,
+      "sectionTitle": "Queries, Keys & Values",
+      "pageNumber": 9,
+      "content": "Each token representation is linearly projected into Query ($Q$), Key ($K$), and Value ($V$) vectors using separate weight matrices."
+    },
+    {
+      "id": "chunk-9",
+      "index": 9,
+      "sectionTitle": "Scaled Dot-Product Attention",
+      "pageNumber": 10,
+      "content": "Attention scores are computed as $\\text{Attention}(Q,K,V)=\\text{softmax}\\left(\\frac{QK^\\top}{\\sqrt{d_k}}\\right)V$. Scaling by $1/\\sqrt{d_k}$ keeps softmax gradients healthy."
+    },
+    {
+      "id": "chunk-10",
+      "index": 10,
+      "sectionTitle": "Causal Masking",
+      "pageNumber": 11,
+      "content": "Autoregressive decoders add $-\\infty$ to upper-triangular attention logits so position $t$ can only attend to tokens $\\le t$."
+    },
+    {
+      "id": "chunk-11",
+      "index": 11,
+      "sectionTitle": "Multi-Head Attention",
+      "pageNumber": 12,
+      "content": "Multiple attention heads run in parallel subspaces, letting the model track syntax, coreference, and locality simultaneously."
+    },
+    {
+      "id": "chunk-12",
+      "index": 12,
+      "sectionTitle": "Residual Connections & Layer Norm",
+      "pageNumber": 13,
+      "content": "Skip connections $x + F(x)$ prevent vanishing gradients, while Layer Normalization stabilizes feature variance across hidden dimensions."
+    },
+    {
+      "id": "chunk-13",
+      "index": 13,
+      "sectionTitle": "Feed-Forward Networks",
+      "pageNumber": 14,
+      "content": "Each Transformer block applies a position-wise two-layer MLP with GELU or ReLU activation after attention."
+    },
+    {
+      "id": "chunk-14",
+      "index": 14,
+      "sectionTitle": "Encoder & Decoder Stacks",
+      "pageNumber": 15,
+      "content": "Encoders use bidirectional self-attention; decoders add masked self-attention and cross-attention over encoder states."
+    },
+    {
+      "id": "chunk-15",
+      "index": 15,
+      "sectionTitle": "Optimization & AdamW",
+      "pageNumber": 16,
+      "content": "AdamW combines momentum and adaptive learning rates with decoupled weight decay, stabilized by warmup and cosine decay schedules."
+    },
+    {
+      "id": "chunk-16",
+      "index": 16,
+      "sectionTitle": "Regularization & Dropout",
+      "pageNumber": 17,
+      "content": "Dropout randomly zeroes activations during training to prevent co-adaptation and reduce overfitting on finite corpora."
+    },
+    {
+      "id": "chunk-17",
+      "index": 17,
+      "sectionTitle": "Inference & KV Caching",
+      "pageNumber": 18,
+      "content": "KV caching stores past Key and Value tensors during decoding so each new token avoids recomputing the entire prefix."
+    }
+  ],
+  "graph": {
+    "nodes": [
+      {
+        "id": "dot-product",
+        "label": "Dot Product",
+        "shortSummary": "Multiplies matching vector components and sums them to measure similarity.",
+        "difficulty": "beginner",
+        "origin": "external",
+        "wikiQuery": "Dot product",
+        "depth": 0,
+        "sourceChunkIds": [
+          "chunk-0",
+          "chunk-9"
+        ]
+      },
+      {
+        "id": "matrix-multiplication",
+        "label": "Matrix Multiplication",
+        "shortSummary": "Combines linear transformations by taking row-column inner products.",
+        "difficulty": "beginner",
+        "origin": "external",
+        "wikiQuery": "Matrix multiplication",
+        "depth": 0,
+        "sourceChunkIds": [
+          "chunk-1"
+        ]
+      },
+      {
+        "id": "chain-rule",
+        "label": "Chain Rule",
+        "shortSummary": "Calculus rule for differentiating compositions of functions.",
+        "difficulty": "beginner",
+        "origin": "external",
+        "wikiQuery": "Chain rule",
+        "depth": 0,
+        "sourceChunkIds": [
+          "chunk-4"
+        ]
+      },
+      {
+        "id": "probability-distribution",
+        "label": "Probability Distribution",
+        "shortSummary": "Assigns non-negative likelihoods summing to one over outcomes.",
+        "difficulty": "beginner",
+        "origin": "external",
+        "wikiQuery": "Probability distribution",
+        "depth": 0,
+        "sourceChunkIds": [
+          "chunk-2"
+        ]
+      },
+      {
+        "id": "logarithm",
+        "label": "Natural Logarithm",
+        "shortSummary": "Inverse of the exponential function, used in information-theoretic losses.",
+        "difficulty": "beginner",
+        "origin": "external",
+        "wikiQuery": "Natural logarithm",
+        "depth": 0,
+        "sourceChunkIds": [
+          "chunk-3"
+        ]
+      },
+      {
+        "id": "sinusoid",
+        "label": "Sinusoidal Functions",
+        "shortSummary": "Periodic sine and cosine waves encoding continuous phase offsets.",
+        "difficulty": "beginner",
+        "origin": "external",
+        "wikiQuery": "Sine wave",
+        "depth": 0,
+        "sourceChunkIds": [
+          "chunk-7"
+        ]
+      },
+      {
+        "id": "vector-space",
+        "label": "Vector Space",
+        "shortSummary": "Collection of vectors closed under addition and scalar multiplication.",
+        "difficulty": "beginner",
+        "origin": "in_document",
+        "depth": 0,
+        "sourceChunkIds": [
+          "chunk-0"
+        ]
+      },
+      {
+        "id": "subword-tokenization",
+        "label": "Subword Tokenization",
+        "shortSummary": "Breaks text into reusable word pieces for compact vocabularies.",
+        "difficulty": "beginner",
+        "origin": "in_document",
+        "depth": 0,
+        "sourceChunkIds": [
+          "chunk-5"
+        ]
+      },
+      {
+        "id": "linear-projection",
+        "label": "Linear Projection",
+        "shortSummary": "Maps vectors into a new coordinate space via $Wx + b$.",
+        "difficulty": "beginner",
+        "origin": "in_document",
+        "depth": 1,
+        "sourceChunkIds": [
+          "chunk-1",
+          "chunk-8"
+        ]
+      },
+      {
+        "id": "cosine-similarity",
+        "label": "Cosine Similarity",
+        "shortSummary": "Normalized dot product measuring the angle between two vectors.",
+        "difficulty": "beginner",
+        "origin": "in_document",
+        "depth": 1,
+        "sourceChunkIds": [
+          "chunk-0"
+        ]
+      },
+      {
+        "id": "softmax",
+        "label": "Softmax Function",
+        "shortSummary": "Exponentiates and normalizes logits into probabilities summing to 1.",
+        "difficulty": "beginner",
+        "origin": "in_document",
+        "depth": 1,
+        "sourceChunkIds": [
+          "chunk-2",
+          "chunk-9"
+        ]
+      },
+      {
+        "id": "cross-entropy-loss",
+        "label": "Cross-Entropy Loss",
+        "shortSummary": "Measures divergence between predicted probabilities and target labels.",
+        "difficulty": "intermediate",
+        "origin": "in_document",
+        "depth": 1,
+        "sourceChunkIds": [
+          "chunk-3"
+        ]
+      },
+      {
+        "id": "gradient-descent",
+        "label": "Gradient Descent",
+        "shortSummary": "Updates parameters opposite the loss gradient to minimize error.",
+        "difficulty": "beginner",
+        "origin": "in_document",
+        "depth": 1,
+        "sourceChunkIds": [
+          "chunk-4"
+        ]
+      },
+      {
+        "id": "byte-pair-encoding",
+        "label": "Byte-Pair Encoding",
+        "shortSummary": "Iteratively merges the most frequent character pairs into tokens.",
+        "difficulty": "intermediate",
+        "origin": "in_document",
+        "depth": 1,
+        "sourceChunkIds": [
+          "chunk-5"
+        ]
+      },
+      {
+        "id": "variance-normalization",
+        "label": "Variance Normalization",
+        "shortSummary": "Rescales activations to zero mean and unit variance.",
+        "difficulty": "intermediate",
+        "origin": "external",
+        "wikiQuery": "Feature scaling",
+        "depth": 0,
+        "sourceChunkIds": [
+          "chunk-12"
+        ]
+      },
+      {
+        "id": "token-embeddings",
+        "label": "Token Embeddings",
+        "shortSummary": "Learned dense vectors representing vocabulary tokens.",
+        "difficulty": "beginner",
+        "origin": "in_document",
+        "depth": 2,
+        "sourceChunkIds": [
+          "chunk-6"
+        ]
+      },
+      {
+        "id": "backpropagation",
+        "label": "Backpropagation",
+        "shortSummary": "Reverse-mode differentiation computing gradients across layers.",
+        "difficulty": "intermediate",
+        "origin": "in_document",
+        "depth": 2,
+        "sourceChunkIds": [
+          "chunk-4"
+        ]
+      },
+      {
+        "id": "layer-normalization",
+        "label": "Layer Normalization",
+        "shortSummary": "Normalizes feature vectors independently for each token.",
+        "difficulty": "intermediate",
+        "origin": "in_document",
+        "depth": 1,
+        "sourceChunkIds": [
+          "chunk-12"
+        ]
+      },
+      {
+        "id": "gelu-activation",
+        "label": "GELU Activation",
+        "shortSummary": "Smooth Gaussian-weighted nonlinearity used in modern FFNs.",
+        "difficulty": "intermediate",
+        "origin": "in_document",
+        "depth": 2,
+        "sourceChunkIds": [
+          "chunk-13"
+        ]
+      },
+      {
+        "id": "temperature-scaling",
+        "label": "Temperature Scaling",
+        "shortSummary": "Divides logits by temperature $\\tau$ to sharpen or soften softmax.",
+        "difficulty": "intermediate",
+        "origin": "in_document",
+        "depth": 2,
+        "sourceChunkIds": [
+          "chunk-2"
+        ]
+      },
+      {
+        "id": "dropout",
+        "label": "Dropout",
+        "shortSummary": "Randomly masks activations during training for regularization.",
+        "difficulty": "beginner",
+        "origin": "in_document",
+        "depth": 1,
+        "sourceChunkIds": [
+          "chunk-16"
+        ]
+      },
+      {
+        "id": "positional-encoding",
+        "label": "Positional Encoding",
+        "shortSummary": "Adds sinusoidal position vectors to token embeddings.",
+        "difficulty": "intermediate",
+        "origin": "in_document",
+        "depth": 3,
+        "sourceChunkIds": [
+          "chunk-7"
+        ]
+      },
+      {
+        "id": "qkv-projections",
+        "label": "Q, K, V Projections",
+        "shortSummary": "Projects token states into Query, Key, and Value subspaces.",
+        "difficulty": "intermediate",
+        "origin": "in_document",
+        "depth": 3,
+        "sourceChunkIds": [
+          "chunk-8"
+        ]
+      },
+      {
+        "id": "feed-forward-network",
+        "label": "Position-Wise FFN",
+        "shortSummary": "Two-layer MLP applied independently to every token position.",
+        "difficulty": "intermediate",
+        "origin": "in_document",
+        "depth": 3,
+        "sourceChunkIds": [
+          "chunk-13"
+        ]
+      },
+      {
+        "id": "residual-connection",
+        "label": "Residual Connection",
+        "shortSummary": "Identity skip path $x + F(x)$ aiding gradient flow.",
+        "difficulty": "intermediate",
+        "origin": "in_document",
+        "depth": 3,
+        "sourceChunkIds": [
+          "chunk-12"
+        ]
+      },
+      {
+        "id": "adamw-optimizer",
+        "label": "AdamW Optimizer",
+        "shortSummary": "Adaptive gradient optimizer with decoupled weight decay.",
+        "difficulty": "intermediate",
+        "origin": "in_document",
+        "depth": 3,
+        "sourceChunkIds": [
+          "chunk-15"
+        ]
+      },
+      {
+        "id": "label-smoothing",
+        "label": "Label Smoothing",
+        "shortSummary": "Mixes uniform mass into hard targets to curb overconfidence.",
+        "difficulty": "intermediate",
+        "origin": "in_document",
+        "depth": 2,
+        "sourceChunkIds": [
+          "chunk-3",
+          "chunk-16"
+        ]
+      },
+      {
+        "id": "scaled-dot-product-attention",
+        "label": "Scaled Dot-Product Attention",
+        "shortSummary": "Computes $\\text{softmax}(QK^\\top / \\sqrt{d_k})V$ across token pairs.",
+        "difficulty": "intermediate",
+        "origin": "in_document",
+        "depth": 4,
+        "sourceChunkIds": [
+          "chunk-9"
+        ]
+      },
+      {
+        "id": "learning-rate-warmup",
+        "label": "Learning Rate Warmup",
+        "shortSummary": "Ramps learning rate linearly before cosine decay.",
+        "difficulty": "intermediate",
+        "origin": "in_document",
+        "depth": 4,
+        "sourceChunkIds": [
+          "chunk-15"
+        ]
+      },
+      {
+        "id": "causal-masking",
+        "label": "Causal Masking",
+        "shortSummary": "Blocks attention to future tokens in autoregressive decoding.",
+        "difficulty": "intermediate",
+        "origin": "in_document",
+        "depth": 5,
+        "sourceChunkIds": [
+          "chunk-10"
+        ]
+      },
+      {
+        "id": "self-attention",
+        "label": "Self-Attention",
+        "shortSummary": "Attention where Q, K, and V derive from the same sequence.",
+        "difficulty": "intermediate",
+        "origin": "in_document",
+        "depth": 5,
+        "sourceChunkIds": [
+          "chunk-9",
+          "chunk-11"
+        ]
+      },
+      {
+        "id": "cross-attention",
+        "label": "Cross-Attention",
+        "shortSummary": "Decoder attends to Key/Value memories produced by the encoder.",
+        "difficulty": "advanced",
+        "origin": "in_document",
+        "depth": 5,
+        "sourceChunkIds": [
+          "chunk-14"
+        ]
+      },
+      {
+        "id": "multi-head-attention",
+        "label": "Multi-Head Attention",
+        "shortSummary": "Runs parallel attention heads and concatenates their outputs.",
+        "difficulty": "advanced",
+        "origin": "in_document",
+        "depth": 6,
+        "sourceChunkIds": [
+          "chunk-11"
+        ]
+      },
+      {
+        "id": "attention-weights-interp",
+        "label": "Attention Weight Interpretability",
+        "shortSummary": "Inspects head distributions to see token-to-token focus.",
+        "difficulty": "advanced",
+        "origin": "in_document",
+        "depth": 7,
+        "sourceChunkIds": [
+          "chunk-11"
+        ]
+      },
+      {
+        "id": "transformer-encoder-block",
+        "label": "Encoder Block",
+        "shortSummary": "Bidirectional self-attention paired with FFN and residuals.",
+        "difficulty": "advanced",
+        "origin": "in_document",
+        "depth": 7,
+        "sourceChunkIds": [
+          "chunk-14"
+        ]
+      },
+      {
+        "id": "transformer-decoder-block",
+        "label": "Decoder Block",
+        "shortSummary": "Masked self-attention, cross-attention, and FFN sublayers.",
+        "difficulty": "advanced",
+        "origin": "in_document",
+        "depth": 7,
+        "sourceChunkIds": [
+          "chunk-14"
+        ]
+      },
+      {
+        "id": "kv-caching",
+        "label": "KV Caching",
+        "shortSummary": "Reuses past Key and Value tensors for fast autoregressive decoding.",
+        "difficulty": "advanced",
+        "origin": "in_document",
+        "depth": 6,
+        "sourceChunkIds": [
+          "chunk-17"
+        ]
+      },
+      {
+        "id": "autoregressive-decoding",
+        "label": "Autoregressive Decoding",
+        "shortSummary": "Generates sequences one token at a time using sampled probabilities.",
+        "difficulty": "advanced",
+        "origin": "in_document",
+        "depth": 8,
+        "sourceChunkIds": [
+          "chunk-10",
+          "chunk-17"
+        ]
+      },
+      {
+        "id": "transformer-architecture",
+        "label": "Transformer Architecture",
+        "shortSummary": "Full encoder-decoder sequence model built solely on attention.",
+        "difficulty": "advanced",
+        "origin": "in_document",
+        "depth": 8,
+        "sourceChunkIds": [
+          "chunk-14"
+        ]
+      },
+      {
+        "id": "perplexity",
+        "label": "Perplexity",
+        "shortSummary": "Exponential of average cross-entropy evaluating language models.",
+        "difficulty": "advanced",
+        "origin": "in_document",
+        "depth": 9,
+        "sourceChunkIds": [
+          "chunk-3",
+          "chunk-17"
+        ]
+      }
+    ],
+    "edges": [
+      {
+        "id": "e-0",
+        "source": "vector-space",
+        "target": "linear-projection",
+        "weight": 0.8,
+        "reason": "Linear projections map vectors between spaces."
+      },
+      {
+        "id": "e-1",
+        "source": "matrix-multiplication",
+        "target": "linear-projection",
+        "weight": 0.95,
+        "reason": "Linear projection is computed via matrix multiplication."
+      },
+      {
+        "id": "e-2",
+        "source": "dot-product",
+        "target": "cosine-similarity",
+        "weight": 0.9,
+        "reason": "Cosine similarity normalizes the dot product."
+      },
+      {
+        "id": "e-3",
+        "source": "vector-space",
+        "target": "cosine-similarity",
+        "weight": 0.65,
+        "reason": "Vectors provide the geometric norm."
+      },
+      {
+        "id": "e-4",
+        "source": "probability-distribution",
+        "target": "softmax",
+        "weight": 0.95,
+        "reason": "Softmax produces a categorical probability distribution."
+      },
+      {
+        "id": "e-5",
+        "source": "probability-distribution",
+        "target": "cross-entropy-loss",
+        "weight": 0.85,
+        "reason": "Cross-entropy compares two probability distributions."
+      },
+      {
+        "id": "e-6",
+        "source": "logarithm",
+        "target": "cross-entropy-loss",
+        "weight": 0.9,
+        "reason": "Loss sums negative log-likelihoods."
+      },
+      {
+        "id": "e-7",
+        "source": "chain-rule",
+        "target": "gradient-descent",
+        "weight": 0.75,
+        "reason": "Gradients are obtained via differentiation rules."
+      },
+      {
+        "id": "e-8",
+        "source": "subword-tokenization",
+        "target": "byte-pair-encoding",
+        "weight": 0.95,
+        "reason": "BPE is the primary subword tokenization algorithm."
+      },
+      {
+        "id": "e-9",
+        "source": "byte-pair-encoding",
+        "target": "token-embeddings",
+        "weight": 0.85,
+        "reason": "Embedding table indexes BPE token IDs."
+      },
+      {
+        "id": "e-10",
+        "source": "vector-space",
+        "target": "token-embeddings",
+        "weight": 0.7,
+        "reason": "Embeddings live in a continuous vector space."
+      },
+      {
+        "id": "e-11",
+        "source": "chain-rule",
+        "target": "backpropagation",
+        "weight": 0.95,
+        "reason": "Backpropagation repeatedly applies the chain rule."
+      },
+      {
+        "id": "e-12",
+        "source": "gradient-descent",
+        "target": "backpropagation",
+        "weight": 0.85,
+        "reason": "Backprop supplies gradients to gradient descent."
+      },
+      {
+        "id": "e-13",
+        "source": "variance-normalization",
+        "target": "layer-normalization",
+        "weight": 0.95,
+        "reason": "LayerNorm applies variance normalization across features."
+      },
+      {
+        "id": "e-14",
+        "source": "linear-projection",
+        "target": "gelu-activation",
+        "weight": 0.6,
+        "reason": "Activation follows a linear projection."
+      },
+      {
+        "id": "e-15",
+        "source": "softmax",
+        "target": "temperature-scaling",
+        "weight": 0.85,
+        "reason": "Temperature scales logits before softmax."
+      },
+      {
+        "id": "e-16",
+        "source": "probability-distribution",
+        "target": "dropout",
+        "weight": 0.55,
+        "reason": "Dropout samples Bernoulli masks over activations."
+      },
+      {
+        "id": "e-17",
+        "source": "token-embeddings",
+        "target": "positional-encoding",
+        "weight": 0.9,
+        "reason": "Positional waves are added to token embeddings."
+      },
+      {
+        "id": "e-18",
+        "source": "sinusoid",
+        "target": "positional-encoding",
+        "weight": 0.9,
+        "reason": "Sinusoidal encodings use sine and cosine waves."
+      },
+      {
+        "id": "e-19",
+        "source": "linear-projection",
+        "target": "qkv-projections",
+        "weight": 0.95,
+        "reason": "Q, K, and V are linear projections of input states."
+      },
+      {
+        "id": "e-20",
+        "source": "token-embeddings",
+        "target": "qkv-projections",
+        "weight": 0.8,
+        "reason": "Initial Q, K, V derive from embeddings."
+      },
+      {
+        "id": "e-21",
+        "source": "linear-projection",
+        "target": "feed-forward-network",
+        "weight": 0.85,
+        "reason": "Position-wise FFN stacks two linear projections."
+      },
+      {
+        "id": "e-22",
+        "source": "gelu-activation",
+        "target": "feed-forward-network",
+        "weight": 0.85,
+        "reason": "GELU provides the nonlinearity inside the FFN."
+      },
+      {
+        "id": "e-23",
+        "source": "backpropagation",
+        "target": "residual-connection",
+        "weight": 0.8,
+        "reason": "Residuals preserve gradient magnitudes during backprop."
+      },
+      {
+        "id": "e-24",
+        "source": "layer-normalization",
+        "target": "residual-connection",
+        "weight": 0.7,
+        "reason": "Residuals pair with LayerNorm in Pre-LN blocks."
+      },
+      {
+        "id": "e-25",
+        "source": "backpropagation",
+        "target": "adamw-optimizer",
+        "weight": 0.85,
+        "reason": "AdamW consumes gradients computed by backprop."
+      },
+      {
+        "id": "e-26",
+        "source": "cross-entropy-loss",
+        "target": "label-smoothing",
+        "weight": 0.8,
+        "reason": "Label smoothing modifies cross-entropy targets."
+      },
+      {
+        "id": "e-27",
+        "source": "qkv-projections",
+        "target": "scaled-dot-product-attention",
+        "weight": 0.95,
+        "reason": "Attention operates directly on Q, K, and V."
+      },
+      {
+        "id": "e-28",
+        "source": "dot-product",
+        "target": "scaled-dot-product-attention",
+        "weight": 0.95,
+        "reason": "Similarity scores use scaled dot products."
+      },
+      {
+        "id": "e-29",
+        "source": "softmax",
+        "target": "scaled-dot-product-attention",
+        "weight": 0.95,
+        "reason": "Softmax turns scores into attention weights."
+      },
+      {
+        "id": "e-30",
+        "source": "positional-encoding",
+        "target": "scaled-dot-product-attention",
+        "weight": 0.75,
+        "reason": "Order information flows into attention."
+      },
+      {
+        "id": "e-31",
+        "source": "adamw-optimizer",
+        "target": "learning-rate-warmup",
+        "weight": 0.85,
+        "reason": "Warmup stabilizes AdamW second-moment estimates."
+      },
+      {
+        "id": "e-32",
+        "source": "scaled-dot-product-attention",
+        "target": "causal-masking",
+        "weight": 0.9,
+        "reason": "Causal masking modifies attention logits before softmax."
+      },
+      {
+        "id": "e-33",
+        "source": "scaled-dot-product-attention",
+        "target": "self-attention",
+        "weight": 0.95,
+        "reason": "Self-attention applies scaled dot-product attention."
+      },
+      {
+        "id": "e-34",
+        "source": "scaled-dot-product-attention",
+        "target": "cross-attention",
+        "weight": 0.9,
+        "reason": "Cross-attention applies attention across sequences."
+      },
+      {
+        "id": "e-35",
+        "source": "self-attention",
+        "target": "multi-head-attention",
+        "weight": 0.95,
+        "reason": "Multi-head attention runs parallel self-attention heads."
+      },
+      {
+        "id": "e-36",
+        "source": "causal-masking",
+        "target": "multi-head-attention",
+        "weight": 0.65,
+        "reason": "Decoder heads apply causal masking."
+      },
+      {
+        "id": "e-37",
+        "source": "multi-head-attention",
+        "target": "attention-weights-interp",
+        "weight": 0.8,
+        "reason": "Interpretability inspects per-head attention weights."
+      },
+      {
+        "id": "e-38",
+        "source": "multi-head-attention",
+        "target": "transformer-encoder-block",
+        "weight": 0.95,
+        "reason": "Encoder block wraps bidirectional multi-head attention."
+      },
+      {
+        "id": "e-39",
+        "source": "feed-forward-network",
+        "target": "transformer-encoder-block",
+        "weight": 0.9,
+        "reason": "Encoder block includes a position-wise FFN."
+      },
+      {
+        "id": "e-40",
+        "source": "residual-connection",
+        "target": "transformer-encoder-block",
+        "weight": 0.85,
+        "reason": "Sublayers use residual connections."
+      },
+      {
+        "id": "e-41",
+        "source": "multi-head-attention",
+        "target": "transformer-decoder-block",
+        "weight": 0.95,
+        "reason": "Decoder block uses masked multi-head attention."
+      },
+      {
+        "id": "e-42",
+        "source": "cross-attention",
+        "target": "transformer-decoder-block",
+        "weight": 0.9,
+        "reason": "Decoder block adds cross-attention over encoder output."
+      },
+      {
+        "id": "e-43",
+        "source": "feed-forward-network",
+        "target": "transformer-decoder-block",
+        "weight": 0.85,
+        "reason": "Decoder block ends with a position-wise FFN."
+      },
+      {
+        "id": "e-44",
+        "source": "causal-masking",
+        "target": "kv-caching",
+        "weight": 0.85,
+        "reason": "Past Keys/Values remain unchanged under causal masking."
+      },
+      {
+        "id": "e-45",
+        "source": "qkv-projections",
+        "target": "kv-caching",
+        "weight": 0.8,
+        "reason": "Caches computed Key and Value tensors."
+      },
+      {
+        "id": "e-46",
+        "source": "transformer-decoder-block",
+        "target": "autoregressive-decoding",
+        "weight": 0.9,
+        "reason": "Decoder blocks emit logits one token at a time."
+      },
+      {
+        "id": "e-47",
+        "source": "temperature-scaling",
+        "target": "autoregressive-decoding",
+        "weight": 0.7,
+        "reason": "Temperature controls sampling diversity."
+      },
+      {
+        "id": "e-48",
+        "source": "kv-caching",
+        "target": "autoregressive-decoding",
+        "weight": 0.85,
+        "reason": "KV caching accelerates decoding steps."
+      },
+      {
+        "id": "e-49",
+        "source": "transformer-encoder-block",
+        "target": "transformer-architecture",
+        "weight": 0.95,
+        "reason": "Stacking encoder blocks forms the encoder."
+      },
+      {
+        "id": "e-50",
+        "source": "transformer-decoder-block",
+        "target": "transformer-architecture",
+        "weight": 0.95,
+        "reason": "Stacking decoder blocks forms the decoder."
+      },
+      {
+        "id": "e-51",
+        "source": "cross-entropy-loss",
+        "target": "perplexity",
+        "weight": 0.95,
+        "reason": "Perplexity equals exp(cross-entropy)."
+      },
+      {
+        "id": "e-52",
+        "source": "autoregressive-decoding",
+        "target": "perplexity",
+        "weight": 0.7,
+        "reason": "Perplexity evaluates next-token prediction quality."
+      },
+      {
+        "id": "e-53",
+        "source": "dropout",
+        "target": "transformer-architecture",
+        "weight": 0.6,
+        "reason": "Dropout regularizes attention and FFN weights."
+      },
+      {
+        "id": "e-54",
+        "source": "learning-rate-warmup",
+        "target": "transformer-architecture",
+        "weight": 0.65,
+        "reason": "Transformers rely on warmup during training."
+      }
+    ]
+  },
+  "explanationCache": {
+    "scaled-dot-product-attention::dot-product,softmax": {
+      "targetNodeId": "scaled-dot-product-attention",
+      "targetLabel": "Scaled Dot-Product Attention",
+      "origin": "in_document",
+      "explanation": "Given a Query vector $Q$ asking what to look for, Key vectors $K$ advertising what each token contains, and Value vectors $V$ holding the actual information, we score every token pair using the **dot product** $QK^\\top$. Dividing by $\\sqrt{d_k}$ prevents large dot products from pushing **softmax** into flat regions with tiny gradients:\n\n$$\\text{Attention}(Q, K, V) = \\text{softmax}\\left(\\frac{QK^\\top}{\\sqrt{d_k}}\\right) V$$\n\nThe resulting weights sum to $1$ and produce a context-aware blend of the Value vectors for every token in parallel.",
+      "analogy": "Think of searching a library catalog: your question is the Query, each book's spine tag is a Key, and the pages inside are the Value. You compare tags to your question, split 100% of your reading time proportionally across the best matches, and blend what you learn.",
+      "knownPrereqsUsed": [
+        "Dot Product",
+        "Softmax Function"
+      ],
+      "missingPrereqsFlagged": [
+        {
+          "id": "qkv-projections",
+          "label": "Q, K, V Projections",
+          "reason": "Explains how input token vectors are split into separate Query, Key, and Value matrices."
+        },
+        {
+          "id": "positional-encoding",
+          "label": "Positional Encoding",
+          "reason": "Shows how attention learns token order since the dot product itself is order-agnostic."
+        }
+      ],
+      "sourceChunks": [
+        {
+          "id": "chunk-9",
+          "index": 9,
+          "sectionTitle": "Scaled Dot-Product Attention",
+          "pageNumber": 10,
+          "content": "Attention scores are computed as $\\text{Attention}(Q,K,V)=\\text{softmax}\\left(\\frac{QK^\\top}{\\sqrt{d_k}}\\right)V$. Scaling by $1/\\sqrt{d_k}$ keeps softmax gradients healthy."
+        }
+      ],
+      "externalReference": null,
+      "cached": true
+    }
+  }
+}
