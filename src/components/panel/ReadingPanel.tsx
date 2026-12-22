@@ -1,8 +1,9 @@
 "use client";
 
 import { useMemo } from "react";
-import { Check, Compass, FileText } from "lucide-react";
-import { renderMathTextToHtml } from "@/lib/math-render";
+import Link from "next/link";
+import { Check, Compass, FileText, KeyRound, Loader2, RefreshCw, Sparkles } from "lucide-react";
+import { renderMathTextToHtml, sanitizeExplanationText } from "@/lib/math-render";
 import { ATLAS_PALETTE } from "@/styles/atlas-tokens";
 import type { ConceptNode, DocumentChunk, ExplainResponse } from "@/types/graph";
 
@@ -13,6 +14,13 @@ interface ReadingPanelProps {
   isUnderstood: boolean;
   onToggleUnderstood: (nodeId: string) => void;
   onSelectNode: (nodeId: string) => void;
+  mode?: "demo" | "drive";
+  hasGeminiKey?: boolean;
+  explaining?: boolean;
+  explainStatus?: string | null;
+  explainError?: string | null;
+  onGenerateExplain?: () => void;
+  onOpenKeyModal?: () => void;
 }
 
 export function ReadingPanel({
@@ -22,19 +30,26 @@ export function ReadingPanel({
   isUnderstood,
   onToggleUnderstood,
   onSelectNode,
+  mode = "demo",
+  hasGeminiKey = false,
+  explaining = false,
+  explainStatus = null,
+  explainError = null,
+  onGenerateExplain,
+  onOpenKeyModal,
 }: ReadingPanelProps) {
   const explanationHtml = useMemo(
-    () => (explanation ? renderMathTextToHtml(explanation.explanation) : ""),
+    () => (explanation ? renderMathTextToHtml(sanitizeExplanationText(explanation.explanation)) : ""),
     [explanation]
   );
 
   const analogyHtml = useMemo(
-    () => (explanation ? renderMathTextToHtml(explanation.analogy) : ""),
+    () => (explanation ? renderMathTextToHtml(sanitizeExplanationText(explanation.analogy)) : ""),
     [explanation]
   );
 
   const summaryHtml = useMemo(
-    () => (node ? renderMathTextToHtml(node.shortSummary) : ""),
+    () => (node ? renderMathTextToHtml(sanitizeExplanationText(node.shortSummary)) : ""),
     [node]
   );
 
@@ -110,12 +125,67 @@ export function ReadingPanel({
           </span>
         </div>
 
-        <h1
-          className="font-atlas-serif mt-3 text-2xl font-semibold leading-snug"
-          style={{ color: ATLAS_PALETTE.text }}
-        >
-          {node.label}
-        </h1>
+        <div className="mt-3 flex items-start justify-between gap-3">
+          <h1
+            className="font-atlas-serif text-2xl font-semibold leading-snug"
+            style={{ color: ATLAS_PALETTE.text }}
+          >
+            {node.label}
+          </h1>
+          {mode === "drive" && explanation && onGenerateExplain && (
+            <button
+              type="button"
+              onClick={hasGeminiKey ? onGenerateExplain : onOpenKeyModal}
+              disabled={explaining}
+              className="font-atlas-sans mt-1 inline-flex shrink-0 items-center gap-1 rounded border px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-60"
+              style={{
+                backgroundColor: ATLAS_PALETTE.panelSurface,
+                borderColor: ATLAS_PALETTE.panelBorder,
+                color: ATLAS_PALETTE.textMuted,
+              }}
+              title="Regenerate study explanation"
+            >
+              {explaining ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <RefreshCw className="h-3 w-3" />
+              )}
+              Regenerate
+            </button>
+          )}
+        </div>
+
+        {explanation && explaining && (
+          <p
+            className="font-atlas-sans mt-2 flex items-center gap-1.5 text-xs"
+            style={{ color: ATLAS_PALETTE.gold }}
+          >
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            {explainStatus || "Regenerating explanation..."}
+          </p>
+        )}
+
+        {explanation && explainError && (
+          <div
+            className="font-atlas-sans mt-3 flex items-center justify-between gap-2 rounded border px-3 py-2 text-xs"
+            style={{
+              backgroundColor: ATLAS_PALETTE.coralBg,
+              borderColor: ATLAS_PALETTE.coralBorder,
+              color: ATLAS_PALETTE.coral,
+            }}
+          >
+            <span>{explainError}</span>
+            {onGenerateExplain && (
+              <button
+                type="button"
+                onClick={onGenerateExplain}
+                className="shrink-0 underline font-semibold"
+              >
+                Retry
+              </button>
+            )}
+          </div>
+        )}
 
         {explanation ? (
           <div className="mt-5 space-y-6 text-left">
@@ -144,7 +214,7 @@ export function ReadingPanel({
                 className="font-atlas-sans text-xs font-bold uppercase tracking-wider"
                 style={{ color: ATLAS_PALETTE.gold }}
               >
-                Analogy
+                Mental Model
               </h2>
               <div
                 className="font-atlas-serif mt-1.5 text-[14.5px] leading-relaxed"
@@ -232,20 +302,87 @@ export function ReadingPanel({
                 dangerouslySetInnerHTML={{ __html: summaryHtml }}
               />
             </div>
-            <p
-              className="font-atlas-sans rounded border px-3 py-2 text-xs"
-              style={{
-                backgroundColor: ATLAS_PALETTE.panelSurface,
-                borderColor: ATLAS_PALETTE.panelBorder,
-                color: ATLAS_PALETTE.textMuted,
-              }}
-            >
-              Live explanation generation is wired in Step 3. Select{" "}
-              <strong style={{ color: ATLAS_PALETTE.text }}>
-                Scaled Dot-Product Attention
-              </strong>{" "}
-              to inspect the cached KaTeX explanation and curved prerequisite path.
-            </p>
+
+            {mode === "drive" ? (
+              <div
+                className="font-atlas-sans space-y-3 rounded-md border p-4"
+                style={{
+                  backgroundColor: ATLAS_PALETTE.panelSurface,
+                  borderColor: ATLAS_PALETTE.panelBorder,
+                }}
+              >
+                <p className="text-xs leading-relaxed" style={{ color: ATLAS_PALETTE.textMuted }}>
+                  {hasGeminiKey
+                    ? "Generate a beginner-friendly study guide grounded in your PDF notes, tailored to the prerequisites you already understand."
+                    : "Add your free Gemini API key to generate a PDF-grounded study explanation for this concept."}
+                </p>
+
+                {explainError && (
+                  <p className="text-xs" style={{ color: ATLAS_PALETTE.coral }}>
+                    {explainError}
+                  </p>
+                )}
+
+                <button
+                  type="button"
+                  onClick={hasGeminiKey ? onGenerateExplain : onOpenKeyModal}
+                  disabled={explaining}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-md border px-4 py-2.5 text-sm font-semibold transition-colors disabled:opacity-60"
+                  style={{
+                    backgroundColor: ATLAS_PALETTE.goldBg,
+                    borderColor: ATLAS_PALETTE.gold,
+                    color: ATLAS_PALETTE.gold,
+                  }}
+                >
+                  {explaining ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      {explainStatus || "Generating explanation..."}
+                    </>
+                  ) : explainError && hasGeminiKey ? (
+                    <>
+                      <RefreshCw className="h-4 w-4" />
+                      Retry Explanation
+                    </>
+                  ) : hasGeminiKey ? (
+                    <>
+                      <Sparkles className="h-4 w-4" />
+                      Generate Study Explanation
+                    </>
+                  ) : (
+                    <>
+                      <KeyRound className="h-4 w-4" />
+                      Add Gemini Key to Explain
+                    </>
+                  )}
+                </button>
+              </div>
+            ) : (
+              <div
+                className="font-atlas-sans flex items-center justify-between gap-3 rounded-md border px-3.5 py-3 text-xs"
+                style={{
+                  backgroundColor: ATLAS_PALETTE.panelSurface,
+                  borderColor: ATLAS_PALETTE.panelBorder,
+                  color: ATLAS_PALETTE.textMuted,
+                }}
+              >
+                <span>
+                  Demo preview node — sign in with Google and add your free Gemini key for live
+                  PDF-grounded explanations.
+                </span>
+                <Link
+                  href="/"
+                  className="shrink-0 rounded border px-2.5 py-1 font-semibold"
+                  style={{
+                    backgroundColor: ATLAS_PALETTE.goldBg,
+                    borderColor: ATLAS_PALETTE.goldBorder,
+                    color: ATLAS_PALETTE.gold,
+                  }}
+                >
+                  Sign In
+                </Link>
+              </div>
+            )}
           </section>
         )}
 

@@ -10,6 +10,7 @@ import {
   MissingGoogleEnvNotice,
   ReconnectDriveBanner,
 } from "@/components/drive/DriveGate";
+import { consumeReturnRoute } from "@/lib/drive/auth";
 import { useDrive } from "@/lib/drive/context";
 import { ATLAS_PALETTE } from "@/styles/atlas-tokens";
 
@@ -19,19 +20,31 @@ export default function LandingPage() {
     envConfig,
     authStatus,
     setupStep,
+    hydrating,
     isFirstTimeUser,
     driveError,
-    busy,
     signIn,
   } = useDrive();
 
   useEffect(() => {
-    if (setupStep === "ready") {
-      router.replace("/dashboard");
+    if (!hydrating && setupStep === "ready") {
+      router.replace(consumeReturnRoute() ?? "/dashboard");
     }
-  }, [router, setupStep]);
+  }, [hydrating, router, setupStep]);
 
-  const isSigningIn = authStatus === "signing_in" || busy;
+  if (hydrating) {
+    return (
+      <div
+        className="font-atlas-sans flex h-screen w-screen flex-col items-center justify-center gap-3"
+        style={{ backgroundColor: ATLAS_PALETTE.background, color: ATLAS_PALETTE.textMuted }}
+      >
+        <Loader2 className="h-6 w-6 animate-spin" style={{ color: ATLAS_PALETTE.gold }} />
+        <span className="text-sm">Restoring your session...</span>
+      </div>
+    );
+  }
+
+  const isSigningIn = authStatus === "signing_in";
 
   const steps = [
     { id: 1, label: "Google Sign-In", done: setupStep !== "signed_out" },
@@ -198,8 +211,8 @@ export default function LandingPage() {
             <GeminiKeySetupCard
               allowReadOnlySkip={!isFirstTimeUser}
               stepBadgeLabel={isFirstTimeUser ? "Step 3 of 3 (Required)" : "Welcome Back"}
-              onVerified={() => router.push("/dashboard")}
-              onSkipReadOnly={() => router.push("/dashboard")}
+              onVerified={() => router.push(consumeReturnRoute() ?? "/dashboard")}
+              onSkipReadOnly={() => router.push(consumeReturnRoute() ?? "/dashboard")}
             />
           )}
 

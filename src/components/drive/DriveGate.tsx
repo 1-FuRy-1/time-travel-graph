@@ -164,10 +164,12 @@ interface FolderSetupCardProps {
 }
 
 export function FolderSetupCard({ onComplete }: FolderSetupCardProps) {
-  const { createFolderAndInit, pickFolderAndInit, busy, envConfig, driveError } = useDrive();
+  const { createFolderAndInit, pickFolderAndInit, folderBusy, envConfig, driveError } = useDrive();
+  const [newFolderName, setNewFolderName] = useState("Star Atlas");
+  const isFolderWorking = folderBusy !== null;
 
   const handleCreate = async () => {
-    await createFolderAndInit();
+    await createFolderAndInit(newFolderName);
     onComplete?.();
   };
 
@@ -196,8 +198,8 @@ export function FolderSetupCard({ onComplete }: FolderSetupCardProps) {
           Connect your Google Drive folder
         </h2>
         <p className="font-atlas-sans mt-1 text-sm" style={{ color: ATLAS_PALETTE.textMuted }}>
-          Star Atlas saves graphs, explanations, progress, and source PDFs directly inside your own
-          Google Drive using the narrow <code>drive.file</code> scope.
+          Star Atlas saves graphs, explanations, progress, and source PDFs strictly inside the
+          folder you choose using the narrow <code>drive.file</code> scope.
         </p>
       </div>
 
@@ -218,11 +220,35 @@ export function FolderSetupCard({ onComplete }: FolderSetupCardProps) {
         <MissingGoogleEnvNotice missingVars={envConfig.missingVars} />
       )}
 
+      <div className="font-atlas-sans space-y-1.5">
+        <label
+          htmlFor="onboarding-folder-name"
+          className="block text-xs font-medium"
+          style={{ color: ATLAS_PALETTE.textMuted }}
+        >
+          New folder name (if creating)
+        </label>
+        <input
+          id="onboarding-folder-name"
+          type="text"
+          value={newFolderName}
+          onChange={(e) => setNewFolderName(e.target.value)}
+          disabled={isFolderWorking}
+          placeholder="Star Atlas"
+          className="w-full rounded-md border px-3 py-2 text-sm outline-none"
+          style={{
+            backgroundColor: ATLAS_PALETTE.background,
+            borderColor: ATLAS_PALETTE.panelBorder,
+            color: ATLAS_PALETTE.text,
+          }}
+        />
+      </div>
+
       <div className="grid gap-3 sm:grid-cols-2">
         <button
           type="button"
           onClick={() => void handleCreate()}
-          disabled={busy}
+          disabled={isFolderWorking || !newFolderName.trim()}
           className="font-atlas-sans flex flex-col items-start gap-2 rounded-lg border p-4 text-left transition-colors disabled:opacity-60"
           style={{
             backgroundColor: ATLAS_PALETTE.goldBg,
@@ -232,18 +258,21 @@ export function FolderSetupCard({ onComplete }: FolderSetupCardProps) {
         >
           <div className="flex w-full items-center justify-between">
             <FolderPlus className="h-5 w-5" style={{ color: ATLAS_PALETTE.gold }} />
-            {busy && <Loader2 className="h-4 w-4 animate-spin" style={{ color: ATLAS_PALETTE.gold }} />}
+            {folderBusy === "create" && (
+              <Loader2 className="h-4 w-4 animate-spin" style={{ color: ATLAS_PALETTE.gold }} />
+            )}
           </div>
-          <div className="text-sm font-semibold">Create &ldquo;Star Atlas&rdquo; Folder</div>
+          <div className="text-sm font-semibold">Create Folder</div>
           <div className="text-xs" style={{ color: ATLAS_PALETTE.textMuted }}>
-            One-click setup with a fresh tagged folder and manifest.
+            Reuses an existing folder named &ldquo;{newFolderName.trim() || "Star Atlas"}&rdquo; if
+            found, or creates one.
           </div>
         </button>
 
         <button
           type="button"
           onClick={() => void handlePick()}
-          disabled={busy || !envConfig.pickerApiKey || !envConfig.appId}
+          disabled={isFolderWorking || !envConfig.pickerApiKey || !envConfig.appId}
           className="font-atlas-sans flex flex-col items-start gap-2 rounded-lg border p-4 text-left transition-colors disabled:opacity-50"
           style={{
             backgroundColor: ATLAS_PALETTE.panelSurface,
@@ -251,12 +280,163 @@ export function FolderSetupCard({ onComplete }: FolderSetupCardProps) {
             color: ATLAS_PALETTE.text,
           }}
         >
-          <FolderSearch className="h-5 w-5" style={{ color: ATLAS_PALETTE.textMuted }} />
+          <div className="flex w-full items-center justify-between">
+            <FolderSearch className="h-5 w-5" style={{ color: ATLAS_PALETTE.textMuted }} />
+            {folderBusy === "pick" && (
+              <Loader2 className="h-4 w-4 animate-spin" style={{ color: ATLAS_PALETTE.text }} />
+            )}
+          </div>
           <div className="text-sm font-semibold">Pick Existing Folder</div>
           <div className="text-xs" style={{ color: ATLAS_PALETTE.textMuted }}>
             Choose a folder you already keep notes in via Google Picker.
           </div>
         </button>
+      </div>
+    </div>
+  );
+}
+
+interface FolderOptionsModalProps {
+  open: boolean;
+  onClose: () => void;
+}
+
+export function FolderOptionsModal({ open, onClose }: FolderOptionsModalProps) {
+  const {
+    folderName,
+    folderBusy,
+    envConfig,
+    pickFolderAndInit,
+    createNewFolderAndSwitch,
+  } = useDrive();
+  const [newName, setNewName] = useState("Star Atlas");
+  const [error, setError] = useState<string | null>(null);
+
+  if (!open) return null;
+
+  const isWorking = folderBusy !== null;
+
+  const handlePickExisting = async () => {
+    setError(null);
+    await pickFolderAndInit();
+    onClose();
+  };
+
+  const handleCreateFresh = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newName.trim();
+    if (!trimmed) {
+      setError("Enter a folder name.");
+      return;
+    }
+    setError(null);
+    try {
+      await createNewFolderAndSwitch(trimmed);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not create folder.");
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+      <div
+        className="relative w-full max-w-md rounded-xl border p-6 shadow-2xl"
+        style={{
+          backgroundColor: ATLAS_PALETTE.panelBg,
+          borderColor: ATLAS_PALETTE.panelBorder,
+          color: ATLAS_PALETTE.text,
+        }}
+      >
+        <button
+          type="button"
+          onClick={onClose}
+          disabled={isWorking}
+          className="absolute top-4 right-4 rounded p-1 opacity-70 hover:opacity-100 disabled:opacity-30"
+          style={{ color: ATLAS_PALETTE.textMuted }}
+          aria-label="Close modal"
+        >
+          <X className="h-4 w-4" />
+        </button>
+
+        <h2 className="font-atlas-serif text-xl font-semibold">Google Drive Folder Options</h2>
+        <p className="font-atlas-sans mt-1 text-xs" style={{ color: ATLAS_PALETTE.textMuted }}>
+          Active folder: <strong style={{ color: ATLAS_PALETTE.gold }}>{folderName || "Star Atlas"}</strong>
+        </p>
+
+        <div className="font-atlas-sans mt-5 space-y-4 text-sm">
+          <button
+            type="button"
+            onClick={() => void handlePickExisting()}
+            disabled={isWorking || !envConfig.pickerApiKey || !envConfig.appId}
+            className="flex w-full items-center justify-between rounded-lg border px-4 py-3 text-left transition-colors disabled:opacity-50"
+            style={{
+              backgroundColor: ATLAS_PALETTE.panelSurface,
+              borderColor: ATLAS_PALETTE.panelBorder,
+              color: ATLAS_PALETTE.text,
+            }}
+          >
+            <span className="flex items-center gap-2.5">
+              <FolderSearch className="h-4 w-4" style={{ color: ATLAS_PALETTE.gold }} />
+              <span className="font-semibold">Pick Existing Folder</span>
+            </span>
+            {folderBusy === "pick" && <Loader2 className="h-4 w-4 animate-spin" />}
+          </button>
+
+          <form
+            onSubmit={(e) => void handleCreateFresh(e)}
+            className="space-y-2.5 rounded-lg border p-3.5"
+            style={{
+              backgroundColor: ATLAS_PALETTE.panelSurface,
+              borderColor: ATLAS_PALETTE.panelBorder,
+            }}
+          >
+            <label
+              htmlFor="new-drive-folder-name"
+              className="block text-xs font-medium"
+              style={{ color: ATLAS_PALETTE.textMuted }}
+            >
+              Or create a fresh Drive folder and switch to it
+            </label>
+            <input
+              id="new-drive-folder-name"
+              type="text"
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              disabled={isWorking}
+              placeholder="Star Atlas"
+              className="w-full rounded-md border px-3 py-2 text-xs outline-none"
+              style={{
+                backgroundColor: ATLAS_PALETTE.background,
+                borderColor: ATLAS_PALETTE.panelBorder,
+                color: ATLAS_PALETTE.text,
+              }}
+            />
+            <button
+              type="submit"
+              disabled={isWorking || !newName.trim()}
+              className="flex w-full items-center justify-center gap-2 rounded-md border px-3 py-2 text-xs font-semibold disabled:opacity-50"
+              style={{
+                backgroundColor: ATLAS_PALETTE.goldBg,
+                borderColor: ATLAS_PALETTE.gold,
+                color: ATLAS_PALETTE.gold,
+              }}
+            >
+              {folderBusy === "create" ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <FolderPlus className="h-3.5 w-3.5" />
+              )}
+              Create New Folder
+            </button>
+          </form>
+
+          {error && (
+            <p className="text-xs" style={{ color: ATLAS_PALETTE.coral }}>
+              {error}
+            </p>
+          )}
+        </div>
       </div>
     </div>
   );

@@ -1,9 +1,16 @@
-import { GoogleGenAI } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 import { z } from "zod";
+import {
+  GEMINI_EXPLAIN_MAX_OUTPUT_TOKENS,
+  GEMINI_EXPLAIN_MODEL_CHAIN,
+  GEMINI_MAX_RETRIES_PER_MODEL,
+  GEMINI_MODEL,
+  GEMINI_MODEL_CHAIN,
+} from "@/config/gemini";
 import type { MergeGraphInput } from "@/types/drive";
+import { sanitizeExplanationText } from "@/lib/math-render";
 import {
   MergePlanSchema,
-  MissingPrereqFlagSchema,
   RawLLMGraphSchema,
   type ConceptNode,
   type DocumentChunk,
@@ -12,12 +19,23 @@ import {
   type RawLLMGraph,
 } from "@/types/graph";
 
-const MODEL_NAME = "gemini-2.5-flash";
+export { GEMINI_MODEL };
 
 export class MissingApiKeyError extends Error {
   constructor() {
     super("MISSING_API_KEY");
     this.name = "MissingApiKeyError";
+  }
+}
+
+export class GeminiApiError extends Error {
+  readonly status: number;
+  readonly retryable: boolean;
+  constructor(status: number, userMessage: string, retryable = false) {
+    super(userMessage);
+    this.name = "GeminiApiError";
+    this.status = status;
+    this.retryable = retryable;
   }
 }
 
@@ -27,6 +45,182 @@ function getClient(userApiKey?: string): GoogleGenAI {
     throw new MissingApiKeyError();
   }
   return new GoogleGenAI({ apiKey });
+}
+
+interface ParsedGeminiError {
+  status: number;
+  code: string;
+  message: string;
+}
+
+function parseGeminiSdkError(error: unknown, secretKey?: string): ParsedGeminiError {
+  const errObj = error as { status?: number; code?: string | number; message?: string } | null;
+  let status =
+    typeof errObj?.status === "number"
+      ? errObj.status
+      : typeof errObj?.code === "number"
+        ? errObj.code
+        : 0;
+  let code = typeof errObj?.code === "string" ? errObj.code : "";
+  let message = error instanceof Error ? error.message : String(error);
+
+  // Google GenAI SDK often embeds JSON error payload inside error.message
+  const trimmed = message.trim();
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed) as {
+        error?: { code?: number; status?: string; message?: string };
+      };
+      if (parsed.error) {
+        if (!status && typeof parsed.error.code === "number") status = parsed.error.code;
+        if (!code && typeof parsed.error.status === "string") code = parsed.error.status;
+        if (typeof parsed.error.message === "string") message = parsed.error.message;
+      }
+    } catch {
+      // Leave message as-is
+    }
+  } else {
+    const jsonStart = trimmed.indexOf('{"error"');
+    if (jsonStart !== -1) {
+      try {
+        const parsed = JSON.parse(trimmed.slice(jsonStart)) as {
+          error?: { code?: number; status?: string; message?: string };
+        };
+        if (parsed.error) {
+          if (!status && typeof parsed.error.code === "number") status = parsed.error.code;
+          if (!code && typeof parsed.error.status === "string") code = parsed.error.status;
+          if (typeof parsed.error.message === "string") message = parsed.error.message;
+        }
+      } catch {
+        // Leave message as-is
+      }
+    }
+  }
+
+  if (!status) {
+    if (/\b503\b|UNAVAILABLE|high demand/i.test(message)) status = 503;
+    else if (/\b429\b|RESOURCE_EXHAUSTED|rate limit|quota/i.test(message)) status = 429;
+    else if (/\b404\b|NOT_FOUND|no longer available/i.test(message)) status = 404;
+    else if (/\b401\b|UNAUTHENTICATED|API key not valid|API_KEY_INVALID/i.test(message))
+      status = 401;
+    else if (/\b403\b|PERMISSION_DENIED/i.test(message)) status = 403;
+    else if (/\b400\b|INVALID_ARGUMENT/i.test(message)) status = 400;
+    else if (/\b504\b|DEADLINE_EXCEEDED/i.test(message)) status = 504;
+    else if (/\b502\b/i.test(message)) status = 502;
+    else if (/\b500\b|INTERNAL/i.test(message)) status = 500;
+    else if (/\b408\b/i.test(message)) status = 408;
+    else status = 500;
+  }
+
+  // Never leak the user's API key back into error strings or logs
+  if (secretKey && secretKey.length > 4) {
+    message = message.replaceAll(secretKey, "[REDACTED]");
+  }
+
+  return { status, code, message };
+}
+
+function isTransientStatus(status: number): boolean {
+  return status === 408 || status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
+}
+
+function isNonRetryableAuthOrInputError(parsed: ParsedGeminiError): boolean {
+  if (parsed.status === 400 || parsed.status === 401 || parsed.status === 403) return true;
+  if (/API_KEY_INVALID|API key not valid|PERMISSION_DENIED|UNAUTHENTICATED/i.test(parsed.message)) {
+    return true;
+  }
+  return false;
+}
+
+function toFriendlyErrorMessage(parsed: ParsedGeminiError): string {
+  if (isNonRetryableAuthOrInputError(parsed)) {
+    if (parsed.status === 401 || parsed.status === 403 || /API key/i.test(parsed.message)) {
+      return "Your Gemini API key appears invalid or lacks permission. Please verify it in Google AI Studio.";
+    }
+    return "The request could not be processed by Gemini. Please try again with a shorter selection.";
+  }
+  if (parsed.status === 503) {
+    return "Gemini is experiencing high demand right now across our fallback models. Please try again in a few seconds.";
+  }
+  if (parsed.status === 429) {
+    return "Gemini rate limit reached for your API key. Please wait a moment and retry.";
+  }
+  if (parsed.status === 504 || parsed.status === 408) {
+    return "Gemini timed out while responding. Please retry.";
+  }
+  if (parsed.status === 404) {
+    return "The configured Gemini model is temporarily unavailable. Please try again shortly.";
+  }
+  return "Gemini encountered a temporary error. Please retry.";
+}
+
+async function sleepWithJitter(attempt: number): Promise<void> {
+  // Exponential backoff with random jitter: ~1.0-1.4s (attempt 1), ~2.5-3.1s (attempt 2)
+  const baseMs = attempt === 1 ? 1000 : 2500;
+  const jitterMs = Math.floor(Math.random() * (attempt === 1 ? 400 : 600));
+  await new Promise((resolve) => setTimeout(resolve, baseMs + jitterMs));
+}
+
+async function generateContentWithFallback(params: {
+  ai: GoogleGenAI;
+  apiKey: string;
+  contents: Parameters<GoogleGenAI["models"]["generateContent"]>[0]["contents"];
+  config: NonNullable<Parameters<GoogleGenAI["models"]["generateContent"]>[0]["config"]>;
+  models?: readonly string[];
+}): Promise<string> {
+  const models = params.models ?? GEMINI_MODEL_CHAIN;
+  let lastParsed: ParsedGeminiError = {
+    status: 500,
+    code: "UNKNOWN",
+    message: "No Gemini model succeeded.",
+  };
+
+  for (let mIdx = 0; mIdx < models.length; mIdx++) {
+    const model = models[mIdx];
+
+    for (let attempt = 1; attempt <= GEMINI_MAX_RETRIES_PER_MODEL; attempt++) {
+      try {
+        const response = await params.ai.models.generateContent({
+          model,
+          contents: params.contents,
+          config: params.config,
+        });
+        return response.text ?? "";
+      } catch (err) {
+        const parsed = parseGeminiSdkError(err, params.apiKey);
+        lastParsed = parsed;
+
+        console.error(
+          `[gemini] model=${model} attempt=${attempt}/${GEMINI_MAX_RETRIES_PER_MODEL} status=${parsed.status} code=${parsed.code}: ${parsed.message}`
+        );
+
+        // Fail immediately on invalid API keys or bad requests — no retry, no fallback
+        if (isNonRetryableAuthOrInputError(parsed)) {
+          throw new GeminiApiError(parsed.status, toFriendlyErrorMessage(parsed), false);
+        }
+
+        // Fall back immediately to next model if this model ID is unavailable (404)
+        if (parsed.status === 404) {
+          break;
+        }
+
+        // Retry transient errors with exponential backoff + jitter
+        if (isTransientStatus(parsed.status) && attempt < GEMINI_MAX_RETRIES_PER_MODEL) {
+          await sleepWithJitter(attempt);
+          continue;
+        }
+
+        // Exhausted retries for this model -> move to next model in fallback chain
+        break;
+      }
+    }
+  }
+
+  throw new GeminiApiError(
+    lastParsed.status,
+    toFriendlyErrorMessage(lastParsed),
+    isTransientStatus(lastParsed.status)
+  );
 }
 
 function stripMarkdownFences(rawText: string): string {
@@ -56,6 +250,7 @@ export function safeParseLLMJson<T>(rawText: string, schema: z.ZodSchema<T>): T 
 
 /**
  * Verifies a user-supplied Gemini API key with a lightweight zero-token model lookup.
+ * Falls back across GEMINI_MODEL_CHAIN only on 404/503; fails immediately on invalid key.
  * Never logs, caches, or stores the key.
  */
 export async function verifyGeminiApiKey(
@@ -66,18 +261,31 @@ export async function verifyGeminiApiKey(
     return { valid: false, error: "MISSING_API_KEY" };
   }
 
-  try {
-    const ai = new GoogleGenAI({ apiKey: trimmed });
-    await ai.models.get({ model: MODEL_NAME });
-    return { valid: true };
-  } catch (error) {
-    const rawMsg = error instanceof Error ? error.message : "Invalid API key";
-    // Return a concise sanitized message without echoing the key
-    const sanitized = rawMsg.includes(trimmed)
-      ? "Invalid Gemini API key."
-      : rawMsg.slice(0, 200);
-    return { valid: false, error: sanitized };
+  const ai = new GoogleGenAI({ apiKey: trimmed });
+  let lastParsed: ParsedGeminiError | null = null;
+
+  for (const model of GEMINI_MODEL_CHAIN) {
+    try {
+      await ai.models.get({ model });
+      return { valid: true };
+    } catch (error) {
+      const parsed = parseGeminiSdkError(error, trimmed);
+      lastParsed = parsed;
+
+      if (isNonRetryableAuthOrInputError(parsed)) {
+        return { valid: false, error: toFriendlyErrorMessage(parsed) };
+      }
+      if (parsed.status === 404 || parsed.status === 503) {
+        continue;
+      }
+      break;
+    }
   }
+
+  return {
+    valid: false,
+    error: lastParsed ? toFriendlyErrorMessage(lastParsed) : "Invalid Gemini API key.",
+  };
 }
 
 const OcrTranscriptionSchema = z.object({
@@ -113,15 +321,16 @@ export async function transcribeHandwrittenPages(
     })),
   ];
 
-  const response = await ai.models.generateContent({
-    model: MODEL_NAME,
+  const text = await generateContentWithFallback({
+    ai,
+    apiKey,
     contents,
     config: {
       responseMimeType: "application/json",
+      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
     },
   });
 
-  const text = response.text ?? "";
   const result = safeParseLLMJson(text, OcrTranscriptionSchema);
   return result.pages;
 }
@@ -152,15 +361,16 @@ export async function extractConceptGraph(
     formattedChunks,
   ].join("\n");
 
-  const response = await ai.models.generateContent({
-    model: MODEL_NAME,
+  const text = await generateContentWithFallback({
+    ai,
+    apiKey,
     contents: prompt,
     config: {
       responseMimeType: "application/json",
+      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
     },
   });
 
-  const text = response.text ?? "";
   return safeParseLLMJson(text, RawLLMGraphSchema);
 }
 
@@ -215,75 +425,149 @@ export async function generateMergePlan(
     JSON.stringify(summary, null, 2),
   ].join("\n");
 
-  const response = await ai.models.generateContent({
-    model: MODEL_NAME,
+  const text = await generateContentWithFallback({
+    ai,
+    apiKey,
     contents: prompt,
     config: {
       responseMimeType: "application/json",
+      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
     },
   });
 
-  const text = response.text ?? "";
   return safeParseLLMJson(text, MergePlanSchema);
 }
 
-const LLMExplanationSchema = z.object({
+const LLMExplanationRawSchema = z.object({
   explanation: z.string(),
   analogy: z.string(),
   knownPrereqsUsed: z.array(z.string()),
-  missingPrereqsFlagged: z.array(MissingPrereqFlagSchema),
+  missingPrereqsFlagged: z.array(
+    z.object({
+      id: z.string().optional(),
+      label: z.string(),
+      reason: z.string(),
+    })
+  ),
 });
 
-export type LLMExplanationOutput = z.infer<typeof LLMExplanationSchema>;
+export interface LLMExplanationOutput {
+  explanation: string;
+  analogy: string;
+  knownPrereqsUsed: string[];
+  missingPrereqsFlagged: Array<{ id: string; label: string; reason: string }>;
+}
 
 export async function generateConstrainedExplanation(params: {
   targetNode: ConceptNode;
   knownNodes: ConceptNode[];
   missingNodes: ConceptNode[];
+  downstreamNodes?: ConceptNode[];
   sourceChunks: DocumentChunk[];
   externalReference?: ExternalReference | null;
   apiKey: string;
 }): Promise<LLMExplanationOutput> {
-  const { targetNode, knownNodes, missingNodes, sourceChunks, externalReference, apiKey } = params;
+  const {
+    targetNode,
+    knownNodes,
+    missingNodes,
+    downstreamNodes = [],
+    sourceChunks,
+    externalReference,
+    apiKey,
+  } = params;
   const ai = getClient(apiKey);
 
-  const knownList = knownNodes.map((n) => `- ${n.id}: ${n.label} (${n.shortSummary})`).join("\n");
-  const missingList = missingNodes.map((n) => `- ${n.id}: ${n.label} (${n.shortSummary})`).join("\n");
-  const chunkList = sourceChunks.map((c) => `[${c.id}] ${c.content}`).join("\n\n");
+  // Pass ONLY clean human-readable display titles & summaries — never raw internal node/chunk IDs
+  const knownList = knownNodes.map((n) => `- ${n.label}: ${n.shortSummary}`).join("\n");
+  const missingList = missingNodes.map((n) => `- ${n.label}: ${n.shortSummary}`).join("\n");
+  const downstreamList = downstreamNodes
+    .map((n) => `- ${n.label}: ${n.shortSummary}`)
+    .join("\n");
+  const chunkList = sourceChunks
+    .map(
+      (c) =>
+        `(${c.sectionTitle}${c.pageNumber !== undefined ? `, Page ${c.pageNumber}` : ""})\n${c.content}`
+    )
+    .join("\n\n---\n\n");
 
+  const hasSourceExcerpts = sourceChunks.length > 0;
   const externalContext =
     targetNode.origin === "external" && externalReference
       ? `\nWIKIPEDIA REFERENCE (${externalReference.title}):\n${externalReference.summary}\n`
       : "";
 
+  const notesInstruction = hasSourceExcerpts
+    ? "2. `### From Your Lecture Notes (PDF)` — Thoroughly cover every definition, step, rule, theorem, algorithm, and formula present in the referenced PDF pages below. Format all equations cleanly in KaTeX (`$$...$$` / `$...$`), explicitly define every variable and symbol, and cite page numbers `(p. X)`. If adjacent page context helps complete a definition or example, integrate it seamlessly."
+    : "2. `### From Your Lecture Notes (PDF)` — No exact PDF page excerpts were saved for this older graph. State that briefly in one line, then present the rigorous textbook-level definitions, rules, algorithms, and KaTeX formulas with every variable/symbol explicitly defined.";
+
   const prompt = [
-    `Explain the concept "${targetNode.label}" clearly to a student.`,
-    "STRICT CONSTRAINTS:",
-    "1. Build your explanation using ONLY concepts from KNOWN PREREQUISITES and everyday analogies.",
-    "2. NEVER assume the student knows any concept listed in MISSING PREREQUISITES. If a missing prerequisite would normally be needed, gently flag it in `missingPrereqsFlagged` with its `id`, `label`, and a short `reason`.",
-    targetNode.origin === "external"
-      ? "3. This is an external prerequisite concept not fully defined in the document. Ground your explanation using the Wikipedia reference below and the document chunks where it is mentioned."
-      : "3. Ground your explanation in the provided source document chunks.",
-    "4. Return ONLY strict JSON matching:",
-    '{ "explanation": string, "analogy": string, "knownPrereqsUsed": string[], "missingPrereqsFlagged": [{ "id": string, "label": string, "reason": string }] }',
+    `You are a sharp university professor and senior TA teaching "${targetNode.label}" to an engineering/CS undergraduate.`,
+    "TONE: Crisp, clear, intellectually rigorous, and accessible. NEVER use childish, domestic, or patronizing everyday analogies (no 'building a shed in your backyard', 'mathematical brain', 'like baking a cake', etc.).",
+    "NAMING RULE: Refer to concepts strictly by their clean display titles. NEVER output internal IDs, hashes, slugs, or snake_case identifiers.",
+    "Format the `explanation` field in clean, thorough Markdown with KaTeX (`$...$` for inline math, `$$...$$` for display math — double-escape backslashes inside JSON strings, e.g. `\\\\frac{a}{b}`).",
+    "Include EXACTLY these four Markdown sections inside `explanation`:",
+    "1. `### Core Concept & Intuition` — Clear, rigorous explanation of what the concept is, what exact technical problem it solves, how it connects to the student's KNOWN PREREQUISITES (briefly bridging any unlearned MISSING PREREQUISITES inline so the explanation is self-contained), and where it feeds into downstream topics.",
+    notesInstruction,
+    "3. `### Worked Step-by-Step Example` — Walk through a concrete, non-trivial numerical or algorithmic trace step by step. Use the exact worked example from the PDF if present in the source excerpts; otherwise construct a realistic exam-style mini-problem with explicit numbers, tables/steps, and final verified calculations.",
+    "4. `### Key Distinctions & Exam Pitfalls` — 3 to 5 sharp technical takeaways, edge cases, subtle distinctions, and common mistakes tested on exams.",
     "",
-    `TARGET CONCEPT: ${targetNode.label} (${targetNode.shortSummary})`,
+    "STRICT JSON RULES:",
+    "- Never assume mastery of any concept listed in MISSING PREREQUISITES; flag key missing prerequisites in `missingPrereqsFlagged` with `{ label, reason }` using their exact clean display title.",
+    "- List any KNOWN PREREQUISITES you actually built on inside `knownPrereqsUsed` (by clean display title).",
+    "- In `analogy`, provide a crisp 1-to-2-sentence technical mental model / structural characterization (NOT a childish real-world analogy).",
+    "- Return ONLY strict JSON matching:",
+    '{ "explanation": string, "analogy": string, "knownPrereqsUsed": string[], "missingPrereqsFlagged": [{ "label": string, "reason": string }] }',
     "",
-    `KNOWN PREREQUISITES:\n${knownList || "(None)"}`,
+    `TARGET CONCEPT: ${targetNode.label} — ${targetNode.shortSummary}`,
+    `DIFFICULTY: ${targetNode.difficulty} | ORIGIN: ${targetNode.origin}`,
     "",
-    `MISSING PREREQUISITES:\n${missingList || "(None)"}`,
+    `KNOWN PREREQUISITES (student understands):\n${knownList || "(None marked yet)"}`,
+    "",
+    `MISSING PREREQUISITES (bridge briefly inline; do not assume mastery):\n${missingList || "(None)"}`,
+    "",
+    `DOWNSTREAM CONCEPTS (what this enables next):\n${downstreamList || "(None listed)"}`,
     externalContext,
-    `SOURCE CHUNKS:\n${chunkList || "(None)"}`,
+    `PDF SOURCE EXCERPTS (includes full referenced pages and adjacent context when available):\n${chunkList || "(No saved page excerpts for this node)"}`,
   ].join("\n");
 
-  const response = await ai.models.generateContent({
-    model: MODEL_NAME,
+  const text = await generateContentWithFallback({
+    ai,
+    apiKey,
     contents: prompt,
+    models: GEMINI_EXPLAIN_MODEL_CHAIN,
     config: {
       responseMimeType: "application/json",
+      maxOutputTokens: GEMINI_EXPLAIN_MAX_OUTPUT_TOKENS,
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
     },
   });
 
-  const text = response.text ?? "";
-  return safeParseLLMJson(text, LLMExplanationSchema);
+  const raw = safeParseLLMJson(text, LLMExplanationRawSchema);
+
+  // Resolve flagged prerequisite labels back to real node IDs strictly on the server
+  const missingByLabel = new Map<string, ConceptNode>();
+  for (const n of missingNodes) {
+    missingByLabel.set(n.label.trim().toLowerCase(), n);
+  }
+  const resolvedFlags = raw.missingPrereqsFlagged
+    .map((flag) => {
+      const cleanLabel = flag.label.trim();
+      const matched = missingByLabel.get(cleanLabel.toLowerCase());
+      const resolvedId = matched?.id ?? flag.id;
+      if (!resolvedId) return null;
+      return {
+        id: resolvedId,
+        label: matched?.label ?? cleanLabel,
+        reason: sanitizeExplanationText(flag.reason),
+      };
+    })
+    .filter((f): f is { id: string; label: string; reason: string } => f !== null);
+
+  return {
+    explanation: sanitizeExplanationText(raw.explanation),
+    analogy: sanitizeExplanationText(raw.analogy),
+    knownPrereqsUsed: raw.knownPrereqsUsed.map((s) => sanitizeExplanationText(s)),
+    missingPrereqsFlagged: resolvedFlags,
+  };
 }

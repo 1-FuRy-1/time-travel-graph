@@ -1,5 +1,9 @@
 "use client";
 
+import type {
+  PDFDocumentLoadingTask,
+  PDFPageProxy,
+} from "pdfjs-dist/types/src/display/api";
 import { UPLOAD_LIMITS } from "@/config/limits";
 import type { OcrPageResult } from "@/types/graph";
 
@@ -33,30 +37,7 @@ export interface SlicePdfOptions {
   };
 }
 
-interface PdfJsModule {
-  GlobalWorkerOptions: { workerSrc: string };
-  OPS: Record<string, number>;
-  getDocument: (params: { data: ArrayBuffer | Uint8Array }) => {
-    promise: Promise<PdfJsDocument>;
-  };
-}
-
-interface PdfJsDocument {
-  numPages: number;
-  getPage: (pageNum: number) => Promise<PdfJsPage>;
-  destroy: () => Promise<void>;
-}
-
-interface PdfJsPage {
-  getTextContent: () => Promise<{ items: Array<{ str?: string }> }>;
-  getOperatorList: () => Promise<{ fnArray: number[] }>;
-  getViewport: (params: { scale: number }) => { width: number; height: number };
-  render: (params: {
-    canvasContext: CanvasRenderingContext2D;
-    viewport: { width: number; height: number };
-    canvas?: HTMLCanvasElement;
-  }) => { promise: Promise<void> };
-}
+type PdfJsModule = typeof import("pdfjs-dist");
 
 let pdfJsPromise: Promise<PdfJsModule> | null = null;
 
@@ -70,8 +51,7 @@ async function loadPdfJs(): Promise<PdfJsModule> {
   }
 
   if (!pdfJsPromise) {
-    pdfJsPromise = import("pdfjs-dist").then((mod) => {
-      const pdfjs = mod as unknown as PdfJsModule;
+    pdfJsPromise = import("pdfjs-dist").then((pdfjs) => {
       pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
       return pdfjs;
     });
@@ -82,36 +62,37 @@ async function loadPdfJs(): Promise<PdfJsModule> {
 
 export async function inspectPdfFile(file: File): Promise<PdfInspectionResult> {
   const pdfjs = await loadPdfJs();
-  const buffer = new Uint8Array(await file.arrayBuffer());
-  const doc = await pdfjs.getDocument({ data: buffer }).promise;
+  const buffer = await file.arrayBuffer();
+  const loadingTask: PDFDocumentLoadingTask = pdfjs.getDocument({
+    data: new Uint8Array(buffer),
+  });
   try {
+    const doc = await loadingTask.promise;
     return {
       numPages: doc.numPages,
       fileName: file.name,
       sizeBytes: file.size,
     };
   } finally {
-    await doc.destroy().catch(() => {});
+    await loadingTask.destroy().catch(() => {});
   }
 }
 
-function pageHasImageOps(fnArray: number[], ops: Record<string, number>): boolean {
-  const imageOpCodes = new Set<number>(
-    [
-      ops.paintImageXObject,
-      ops.paintInlineImageXObject,
-      ops.paintImageMaskXObject,
-      ops.paintJpegXObject,
-      ops.paintImageXObjectRepeat,
-      ops.paintImageMaskXObjectRepeat,
-      ops.paintInlineImageXObjectGroup,
-    ].filter((code): code is number => typeof code === "number")
-  );
+function pageHasImageOps(fnArray: number[], ops: PdfJsModule["OPS"]): boolean {
+  const imageOpCodes = new Set<number>([
+    ops.paintImageXObject,
+    ops.paintInlineImageXObject,
+    ops.paintImageMaskXObject,
+    ops.paintImageMaskXObjectGroup,
+    ops.paintImageXObjectRepeat,
+    ops.paintImageMaskXObjectRepeat,
+    ops.paintInlineImageXObjectGroup,
+  ]);
   return fnArray.some((fn) => imageOpCodes.has(fn));
 }
 
 async function renderPageToCompressedBase64(
-  page: PdfJsPage,
+  page: PDFPageProxy,
   maxKb: number
 ): Promise<{ mimeType: "image/jpeg" | "image/webp"; imageBase64: string }> {
   const maxBytes = maxKb * 1024;
@@ -133,9 +114,9 @@ async function renderPageToCompressedBase64(
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
     await page.render({
+      canvas,
       canvasContext: ctx,
       viewport,
-      canvas,
     }).promise;
 
     for (const quality of qualities) {
@@ -240,10 +221,13 @@ export async function sliceAndExtractPdfPages(
 
   onProgress?.("Opening PDF in browser...", 5);
   const pdfjs = await loadPdfJs();
-  const buffer = new Uint8Array(await file.arrayBuffer());
-  const doc = await pdfjs.getDocument({ data: buffer }).promise;
+  const buffer = await file.arrayBuffer();
+  const loadingTask: PDFDocumentLoadingTask = pdfjs.getDocument({
+    data: new Uint8Array(buffer),
+  });
 
   try {
+    const doc = await loadingTask.promise;
     const safeEnd = Math.min(endPage, doc.numPages);
     const pageTexts = new Map<number, string>();
     const ocrQueue: number[] = [];
@@ -259,7 +243,7 @@ export async function sliceAndExtractPdfPages(
       const page = await doc.getPage(p);
       const textContent = await page.getTextContent();
       const extractedText = textContent.items
-        .map((item) => item.str ?? "")
+        .map((item) => ("str" in item ? item.str : ""))
         .join(" ")
         .replace(/\s+/g, " ")
         .trim();
@@ -350,6 +334,6 @@ export async function sliceAndExtractPdfPages(
       totalChars,
     };
   } finally {
-    await doc.destroy().catch(() => {});
+    await loadingTask.destroy().catch(() => {});
   }
 }

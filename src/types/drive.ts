@@ -212,5 +212,6 @@ export const ExplainRequestSchema = z.object({
   }),
   knownNodeIds: z.array(z.string()).default([]),
   sourceChunks: z.array(DocumentChunkSchema).default([]),
+  bypassCache: z.boolean().optional(),
 });
 export type ExplainRequest = z.infer<typeof ExplainRequestSchema>;

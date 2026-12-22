@@ -13,6 +13,7 @@ import {
   getAncestorIds,
   prefixSliceGraph,
 } from "../src/lib/graph";
+import { sanitizeExplanationText } from "../src/lib/math-render";
 import type {
   DriveExplanationsFile,
   DriveIndex,
@@ -504,11 +505,22 @@ function testTimestampedProgressAndDriveMerges(): void {
   assert.equal(remappedExp.entries["b::src_ch2__dot-dup"], undefined);
 }
 
+function testExplanationSanitizer(): void {
+  const dirty =
+    "Builds on Graph Theory (src_27e398b0_graph_theory) and Network Diagrams (src_27e398b0_network_diagram), plus `ext_ab12_set_theory` and bare src_27e398b0__chunk_4. Keep $x_i + y_j = 1$ intact.";
+  const clean = sanitizeExplanationText(dirty);
+  assert.equal(clean.includes("src_27e398b0"), false, "Should strip src_ internal IDs");
+  assert.equal(clean.includes("ext_ab12"), false, "Should strip ext_ internal IDs");
+  assert.ok(clean.includes("Graph Theory and Network Diagrams"), "Should preserve clean titles");
+  assert.ok(clean.includes("$x_i + y_j = 1$"), "Should preserve KaTeX subscripts");
+}
+
 try {
   testCyclicGraph();
   testApplyMergePlan();
   testAttachMergePreservesExistingIdsAndRedirects();
   testTimestampedProgressAndDriveMerges();
+  testExplanationSanitizer();
   console.log("ALL GRAPH & DRIVE MERGE TESTS PASSED");
   process.exit(0);
 } catch (error) {

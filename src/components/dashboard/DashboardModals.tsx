@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle, FileUp, Loader2, Paperclip, Plus, ScanText, X } from "lucide-react";
 import { UPLOAD_LIMITS } from "@/config/limits";
-import { downloadJsonFile, uploadPdfToDrive } from "@/lib/drive/client";
+import { downloadJsonFile, findPdfInFolderByName, uploadPdfToDrive } from "@/lib/drive/client";
 import { useDrive } from "@/lib/drive/context";
 import { createGraphBundleInDrive, saveAttachedSliceBundle } from "@/lib/drive/sync";
 import { inspectPdfFile, sliceAndExtractPdfPages } from "@/lib/pdf-client";
@@ -32,12 +32,12 @@ interface PdfModalProps {
   onSuccess: (graphId: string) => void;
 }
 
-function makeShortId(prefix: string): string {
+function makeShortId(prefix?: string): string {
   const rand =
     typeof crypto !== "undefined" && crypto.randomUUID
       ? crypto.randomUUID().slice(0, 8)
       : Math.random().toString(36).slice(2, 10);
-  return `${prefix}_${rand}`;
+  return prefix ? `${prefix}_${rand}` : rand;
 }
 
 export function PdfIngestModal({ mode, targetEntry, onClose, onSuccess }: PdfModalProps) {
@@ -136,7 +136,8 @@ export function PdfIngestModal({ mode, targetEntry, onClose, onSuccess }: PdfMod
       return;
     }
 
-    const graphId = mode === "attach" && targetEntry ? targetEntry.id : makeShortId("graph");
+    // Use clean UUID stem (no redundant "graph_" prefix) so Drive filenames are graph_<id>.json
+    const graphId = mode === "attach" && targetEntry ? targetEntry.id : makeShortId();
     const sourceId = makeShortId("src");
     const effectiveTitle = (title.trim() || file.name.replace(/\.pdf$/i, "")).slice(0, 200);
 
@@ -171,32 +172,9 @@ export function PdfIngestModal({ mode, targetEntry, onClose, onSuccess }: PdfMod
         totalDocumentPages: totalPages || endPage,
       };
 
-      // 2. Upload source PDF directly from browser to Google Drive (resumable if > 5 MB)
-      setProgressText("Uploading source PDF to your Google Drive...");
-      const uploadedPdf = await runWithDriveErrorHandling(() =>
-        uploadPdfToDrive({
-          file,
-          folderId,
-          graphId,
-          sourceId,
-          onProgress: (uploadPct) => {
-            setProgressPct(Math.round(55 + uploadPct * 0.15));
-          },
-        })
-      );
-
-      const newSourcePdf: SourcePdfMeta = {
-        sourceId,
-        fileName: file.name,
-        driveFileId: uploadedPdf.id,
-        sizeBytes: file.size,
-        pageRange,
-        addedAt: new Date().toISOString(),
-      };
-
-      // 3. Stateless concept extraction (/api/extract) with sourceId prefixing
+      // 2. Stateless concept extraction FIRST so retries on Gemini errors never upload duplicate PDFs
       setProgressText("Extracting concept dependency graph...");
-      setProgressPct(75);
+      setProgressPct(65);
       const extractRes = await fetch("/api/extract", {
         method: "POST",
         headers: {
@@ -217,6 +195,34 @@ export function PdfIngestModal({ mode, targetEntry, onClose, onSuccess }: PdfMod
       }
 
       const extracted = (await extractRes.json()) as ExtractResponse;
+
+      // 3. Upload source PDF strictly inside folderId (reuse existing PDF if same name already exists)
+      setProgressText("Saving source PDF in your Drive folder...");
+      const existingPdf = await runWithDriveErrorHandling(() =>
+        findPdfInFolderByName(folderId, file.name)
+      );
+      const uploadedPdf =
+        existingPdf ??
+        (await runWithDriveErrorHandling(() =>
+          uploadPdfToDrive({
+            file,
+            folderId,
+            graphId,
+            sourceId,
+            onProgress: (uploadPct) => {
+              setProgressPct(Math.round(70 + uploadPct * 0.14));
+            },
+          })
+        ));
+
+      const newSourcePdf: SourcePdfMeta = {
+        sourceId,
+        fileName: file.name,
+        driveFileId: uploadedPdf.id,
+        sizeBytes: file.size,
+        pageRange,
+        addedAt: new Date().toISOString(),
+      };
 
       if (mode === "new") {
         setProgressText("Saving graph to Google Drive...");

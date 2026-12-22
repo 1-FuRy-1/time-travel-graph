@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { UPLOAD_LIMITS } from "@/config/limits";
 import { computeOcrCacheKey, getCachedOcrPage, saveCachedOcrPage } from "@/lib/cache";
-import { MissingApiKeyError, transcribeHandwrittenPages } from "@/lib/llm";
+import { GeminiApiError, MissingApiKeyError, transcribeHandwrittenPages } from "@/lib/llm";
 import {
   checkBurstRateLimit,
   getRequiredUserApiKey,
@@ -131,8 +131,16 @@ export async function POST(req: NextRequest) {
     if (error instanceof MissingApiKeyError) {
       return NextResponse.json({ error: "MISSING_API_KEY" }, { status: 401 });
     }
-    const message = error instanceof Error ? error.message : "Failed to transcribe pages";
-    const status = /429|quota|rate limit/i.test(message) ? 429 : 500;
-    return NextResponse.json({ error: message }, { status });
+    if (error instanceof GeminiApiError) {
+      return NextResponse.json(
+        { error: error.message, retryable: error.retryable },
+        { status: error.status }
+      );
+    }
+    console.error("[api/ocr] Unexpected error:", error);
+    return NextResponse.json(
+      { error: "Failed to transcribe pages. Please retry.", retryable: true },
+      { status: 500 }
+    );
   }
 }

@@ -7,7 +7,11 @@ import {
   type DriveErrorCode,
   type DriveFileRole,
 } from "@/types/drive";
-import { getMemoryAccessToken, isMemoryTokenExpired } from "@/lib/drive/auth";
+import {
+  clearMemoryAccessToken,
+  getMemoryAccessToken,
+  isMemoryTokenExpired,
+} from "@/lib/drive/auth";
 
 const DRIVE_API_BASE = "https://www.googleapis.com/drive/v3";
 const DRIVE_UPLOAD_BASE = "https://www.googleapis.com/upload/drive/v3";
@@ -64,6 +68,7 @@ async function parseGoogleErrorReason(res: Response): Promise<{ reason: string; 
 export async function driveFetch(url: string, init: RequestInit = {}): Promise<Response> {
   const token = getMemoryAccessToken();
   if (!token || isMemoryTokenExpired()) {
+    clearMemoryAccessToken();
     onTokenExpiredHandler?.();
     throw new DriveApiError(
       "TOKEN_EXPIRED",
@@ -86,6 +91,7 @@ export async function driveFetch(url: string, init: RequestInit = {}): Promise<R
   }
 
   if (res.status === 401) {
+    clearMemoryAccessToken();
     onTokenExpiredHandler?.();
     throw new DriveApiError(
       "TOKEN_EXPIRED",
@@ -126,6 +132,19 @@ export async function driveFetch(url: string, init: RequestInit = {}): Promise<R
   return res;
 }
 
+/**
+ * Hard guard: ensures Star Atlas can NEVER create loose files in My Drive root.
+ */
+function assertValidFolderId(folderId: string | null | undefined): asserts folderId is string {
+  const trimmed = folderId?.trim();
+  if (!trimmed || trimmed.toLowerCase() === "root") {
+    throw new DriveApiError(
+      "FOLDER_NOT_FOUND",
+      "No valid Google Drive folder is selected. Please select or create a dedicated folder before saving files."
+    );
+  }
+}
+
 export async function getFileMetadata(fileId: string): Promise<DriveFileMeta> {
   const fields = encodeURIComponent("id,name,mimeType,trashed,parents,modifiedTime,appProperties");
   const res = await driveFetch(`${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?fields=${fields}`);
@@ -136,6 +155,7 @@ export async function getFileMetadata(fileId: string): Promise<DriveFileMeta> {
  * Verifies a folder still exists and is not trashed. Throws FOLDER_NOT_FOUND or FOLDER_TRASHED cleanly.
  */
 export async function verifyFolderAccessible(folderId: string): Promise<DriveFileMeta> {
+  assertValidFolderId(folderId);
   try {
     const meta = await getFileMetadata(folderId);
     if (meta.trashed) {
@@ -158,6 +178,19 @@ export async function verifyFolderAccessible(folderId: string): Promise<DriveFil
   }
 }
 
+export async function findIndexFileInFolder(folderId: string): Promise<DriveFileMeta | null> {
+  assertValidFolderId(folderId);
+  const q = encodeURIComponent(
+    `'${folderId}' in parents and appProperties has { key='app' and value='${DRIVE_APP_ID_PROPERTY}' } and appProperties has { key='role' and value='index' } and trashed = false`
+  );
+  const fields = encodeURIComponent("files(id,name,mimeType,trashed,parents,modifiedTime,appProperties)");
+  const res = await driveFetch(
+    `${DRIVE_API_BASE}/files?q=${q}&fields=${fields}&orderBy=modifiedTime desc&pageSize=5`
+  );
+  const data = (await res.json()) as { files?: DriveFileMeta[] };
+  return data.files?.[0] ?? null;
+}
+
 export async function findIndexFile(): Promise<DriveFileMeta | null> {
   const q = encodeURIComponent(
     `appProperties has { key='app' and value='${DRIVE_APP_ID_PROPERTY}' } and appProperties has { key='role' and value='index' } and trashed = false`
@@ -170,9 +203,28 @@ export async function findIndexFile(): Promise<DriveFileMeta | null> {
   return data.files?.[0] ?? null;
 }
 
-export async function findRootFolder(): Promise<DriveFileMeta | null> {
+export async function findRootFolder(name?: string): Promise<DriveFileMeta | null> {
+  const escapedName = name ? name.replace(/'/g, "\\'") : "";
+  const nameClause = escapedName ? ` and name = '${escapedName}'` : "";
   const q = encodeURIComponent(
-    `appProperties has { key='app' and value='${DRIVE_APP_ID_PROPERTY}' } and appProperties has { key='role' and value='root-folder' } and mimeType = 'application/vnd.google-apps.folder' and trashed = false`
+    `appProperties has { key='app' and value='${DRIVE_APP_ID_PROPERTY}' } and appProperties has { key='role' and value='root-folder' } and mimeType = 'application/vnd.google-apps.folder'${nameClause} and trashed = false`
+  );
+  const fields = encodeURIComponent("files(id,name,mimeType,trashed,parents,modifiedTime,appProperties)");
+  const res = await driveFetch(
+    `${DRIVE_API_BASE}/files?q=${q}&fields=${fields}&orderBy=modifiedTime desc&pageSize=5`
+  );
+  const data = (await res.json()) as { files?: DriveFileMeta[] };
+  return data.files?.[0] ?? null;
+}
+
+export async function findPdfInFolderByName(
+  folderId: string,
+  fileName: string
+): Promise<DriveFileMeta | null> {
+  assertValidFolderId(folderId);
+  const escaped = fileName.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+  const q = encodeURIComponent(
+    `'${folderId}' in parents and name = '${escaped}' and appProperties has { key='app' and value='${DRIVE_APP_ID_PROPERTY}' } and appProperties has { key='role' and value='source-pdf' } and trashed = false`
   );
   const fields = encodeURIComponent("files(id,name,mimeType,trashed,parents,modifiedTime,appProperties)");
   const res = await driveFetch(
@@ -186,6 +238,7 @@ export async function listAppFilesInFolder(
   folderId: string,
   role?: DriveFileRole
 ): Promise<DriveFileMeta[]> {
+  assertValidFolderId(folderId);
   const roleClause = role
     ? ` and appProperties has { key='role' and value='${role}' }`
     : "";
@@ -246,6 +299,7 @@ export async function createJsonFile(params: {
   data: unknown;
   appProperties: Record<string, string>;
 }): Promise<DriveFileMeta> {
+  assertValidFolderId(params.folderId);
   const metadata = {
     name: params.name,
     parents: [params.folderId],
@@ -323,6 +377,7 @@ export async function uploadPdfToDrive(params: {
   onProgress?: (percent: number) => void;
 }): Promise<DriveFileMeta> {
   const { file, folderId, graphId, sourceId, onProgress } = params;
+  assertValidFolderId(folderId);
   const metadata = {
     name: file.name,
     parents: [folderId],
