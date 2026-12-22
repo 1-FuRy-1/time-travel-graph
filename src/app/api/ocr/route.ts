@@ -1,15 +1,52 @@
 import { NextRequest, NextResponse } from "next/server";
 import { UPLOAD_LIMITS } from "@/config/limits";
-import { transcribeHandwrittenPages } from "@/lib/llm";
-import { checkAndConsumeQuota } from "@/lib/quota";
-import { getCachedOcrPage, hashContent, saveCachedOcrPage } from "@/lib/store";
+import { computeOcrCacheKey, getCachedOcrPage, saveCachedOcrPage } from "@/lib/cache";
+import { MissingApiKeyError, transcribeHandwrittenPages } from "@/lib/llm";
+import {
+  checkBurstRateLimit,
+  getRequiredUserApiKey,
+  isRequestBodyTooLarge,
+} from "@/lib/rate-limit";
 import { OcrRequestSchema, type OcrPageResult } from "@/types/graph";
 
 export const maxDuration = 60;
 
 export async function POST(req: NextRequest) {
+  const userApiKey = getRequiredUserApiKey(req);
+  if (!userApiKey) {
+    return NextResponse.json({ error: "MISSING_API_KEY" }, { status: 401 });
+  }
+
+  const rate = checkBurstRateLimit(req, "ocr");
+  if (!rate.allowed) {
+    return NextResponse.json(
+      { code: "RATE_LIMITED", error: "Too many OCR requests. Please slow down." },
+      {
+        status: 429,
+        headers: { "Retry-After": String(rate.retryAfterSec) },
+      }
+    );
+  }
+
   try {
-    const rawBody: unknown = await req.json();
+    const rawText = await req.text();
+    if (isRequestBodyTooLarge(Buffer.byteLength(rawText, "utf8"))) {
+      return NextResponse.json(
+        {
+          code: "PAYLOAD_TOO_LARGE",
+          error: `OCR request body exceeds ${UPLOAD_LIMITS.MAX_REQUEST_BODY_MB} MB limit.`,
+        },
+        { status: 413 }
+      );
+    }
+
+    let rawBody: unknown;
+    try {
+      rawBody = JSON.parse(rawText);
+    } catch {
+      return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+    }
+
     const parsed = OcrRequestSchema.safeParse(rawBody);
     if (!parsed.success) {
       return NextResponse.json(
@@ -19,24 +56,7 @@ export async function POST(req: NextRequest) {
     }
 
     const body = parsed.data;
-    const userApiKey = req.headers.get("x-user-api-key") ?? undefined;
-    const isByok = Boolean(userApiKey?.trim());
-
     const maxBytes = UPLOAD_LIMITS.MAX_OCR_IMAGE_KB * 1024;
-    for (const page of body.pages) {
-      const approxBytes = Math.ceil((page.imageBase64.length * 3) / 4);
-      if (approxBytes > maxBytes) {
-        return NextResponse.json(
-          {
-            code: "IMAGE_TOO_LARGE",
-            error: `Page ${page.pageNumber} exceeds the ${UPLOAD_LIMITS.MAX_OCR_IMAGE_KB} KB compressed image limit.`,
-            limits: UPLOAD_LIMITS,
-          },
-          { status: 413 }
-        );
-      }
-    }
-
     const cachedResults: OcrPageResult[] = [];
     const uncachedPages: Array<{
       pageNumber: number;
@@ -46,9 +66,20 @@ export async function POST(req: NextRequest) {
     }> = [];
 
     for (const page of body.pages) {
-      const cacheKey = body.documentHash
-        ? `${body.documentHash}:page_${page.pageNumber}`
-        : hashContent(page.imageBase64);
+      const rawBytes = Buffer.from(page.imageBase64, "base64");
+      if (rawBytes.byteLength > maxBytes) {
+        return NextResponse.json(
+          {
+            code: "IMAGE_TOO_LARGE",
+            error: `Page ${page.pageNumber} exceeds the ${UPLOAD_LIMITS.MAX_OCR_IMAGE_KB} KB compressed image limit.`,
+            limits: UPLOAD_LIMITS,
+          },
+          { status: 413 }
+        );
+      }
+
+      // Cache strictly by server-computed SHA-256 of mimeType + actual decoded image bytes
+      const cacheKey = computeOcrCacheKey(page.mimeType, rawBytes);
       const cached = await getCachedOcrPage(cacheKey);
       if (cached !== null) {
         cachedResults.push({
@@ -68,20 +99,6 @@ export async function POST(req: NextRequest) {
 
     const freshResults: OcrPageResult[] = [];
     if (uncachedPages.length > 0) {
-      if (!isByok) {
-        const quota = await checkAndConsumeQuota("ocr", uncachedPages.length);
-        if (!quota.allowed) {
-          return NextResponse.json(
-            {
-              code: "OCR_QUOTA_EXCEEDED",
-              error: "Daily OCR page quota exceeded. Provide your own Gemini API key via x-user-api-key.",
-              remaining: quota.remaining,
-            },
-            { status: 429 }
-          );
-        }
-      }
-
       const transcribed = await transcribeHandwrittenPages(
         uncachedPages.map(({ pageNumber, mimeType, imageBase64 }) => ({
           pageNumber,
@@ -111,7 +128,11 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ pages }, { status: 200 });
   } catch (error) {
+    if (error instanceof MissingApiKeyError) {
+      return NextResponse.json({ error: "MISSING_API_KEY" }, { status: 401 });
+    }
     const message = error instanceof Error ? error.message : "Failed to transcribe pages";
-    return NextResponse.json({ error: message }, { status: 500 });
+    const status = /429|quota|rate limit/i.test(message) ? 429 : 500;
+    return NextResponse.json({ error: message }, { status });
   }
 }

@@ -1,5 +1,24 @@
 import assert from "node:assert/strict";
-import { applyMergePlan, buildValidDAG, getAncestorIds } from "../src/lib/graph";
+import {
+  mergeExplanationsFiles,
+  mergeIndexFiles,
+  mergeProgressFiles,
+  remapExplanationsWithRedirects,
+  remapProgressWithRedirects,
+} from "../src/lib/drive-merge";
+import {
+  applyMergePlan,
+  applyStatelessMergePlan,
+  buildValidDAG,
+  getAncestorIds,
+  prefixSliceGraph,
+} from "../src/lib/graph";
+import type {
+  DriveExplanationsFile,
+  DriveIndex,
+  DriveProgressFile,
+  MergeGraphInput,
+} from "../src/types/drive";
 import type { ConceptEdge, ConceptNode, MergePlan, StoredDocument } from "../src/types/graph";
 
 function testCyclicGraph(): void {
@@ -238,10 +257,259 @@ function testApplyMergePlan(): void {
   assert.equal(nodeById.get("doc3__transformer")?.depth, 3);
 }
 
+function testAttachMergePreservesExistingIdsAndRedirects(): void {
+  const existing: MergeGraphInput = {
+    id: "graph-main",
+    title: "Main Course Notes",
+    nodes: [
+      {
+        id: "vectors",
+        label: "Vectors",
+        shortSummary: "Vector fundamentals",
+        difficulty: "beginner",
+        origin: "in_document",
+        sourceChunkIds: ["chunk-0"],
+      },
+      {
+        id: "dot-product",
+        label: "Dot Product",
+        shortSummary: "Inner product",
+        difficulty: "beginner",
+        origin: "external",
+        wikiQuery: "Dot product",
+        sourceChunkIds: ["chunk-0"],
+      },
+    ],
+    edges: [
+      { id: "e-existing-1", source: "vectors", target: "dot-product", weight: 0.9, reason: "prereq" },
+    ],
+  };
+
+  // New slice already prefixed by extract endpoint (idempotency check)
+  const prefixed = prefixSliceGraph(
+    {
+      nodes: [
+        {
+          id: "dot-dup",
+          label: "Dot Product",
+          shortSummary: "Dot product revisited in Ch 2",
+          difficulty: "beginner",
+          origin: "in_document",
+          depth: 0,
+          sourceChunkIds: ["chunk-0"],
+        },
+        {
+          id: "attention",
+          label: "Self-Attention",
+          shortSummary: "Scaled dot-product attention",
+          difficulty: "intermediate",
+          origin: "in_document",
+          depth: 1,
+          sourceChunkIds: ["chunk-1"],
+        },
+      ],
+      edges: [
+        { id: "e-1", source: "dot-dup", target: "attention", weight: 0.95, reason: "uses dot" },
+      ],
+    },
+    [
+      { id: "chunk-0", index: 0, sectionTitle: "Ch2 Intro", content: "Dot product" },
+      { id: "chunk-1", index: 1, sectionTitle: "Ch2 Attention", content: "Attention" },
+    ],
+    "src_ch2"
+  );
+
+  assert.equal(prefixed.chunks[0].id, "src_ch2__chunk-0");
+  assert.equal(prefixed.graph.nodes[0].id, "src_ch2__dot-dup");
+
+  const newSlice: MergeGraphInput = {
+    id: "slice-2",
+    sourceId: "src_ch2",
+    title: "Chapter 2",
+    nodes: prefixed.graph.nodes,
+    edges: prefixed.graph.edges,
+  };
+
+  // Intentionally flip keepNodeId / dropNodeId to verify invariant enforcement
+  const flippedPlan: MergePlan = {
+    merges: [
+      {
+        keepNodeId: "src_ch2__dot-dup",
+        dropNodeId: "dot-product",
+        reason: "Duplicate Dot Product concept",
+      },
+    ],
+    crossEdges: [
+      {
+        source: "vectors",
+        target: "src_ch2__attention",
+        weight: 0.7,
+        reason: "Attention operates on vectors",
+      },
+    ],
+  };
+
+  const { graph, nodeIdRedirects } = applyStatelessMergePlan(
+    [existing, newSlice],
+    flippedPlan,
+    "attach"
+  );
+
+  // Existing IDs must win and stay unprefixed
+  const nodeById = new Map(graph.nodes.map((n) => [n.id, n]));
+  assert.ok(nodeById.has("vectors"), "Expected existing 'vectors' ID to stay intact");
+  assert.ok(nodeById.has("dot-product"), "Expected existing 'dot-product' ID to win");
+  assert.equal(nodeById.has("src_ch2__dot-dup"), false, "Expected duplicate new-slice ID dropped");
+  assert.ok(nodeById.has("src_ch2__attention"), "Expected non-duplicate new node prefixed");
+
+  // Merged node should combine source chunks and upgrade origin to in_document
+  const mergedDot = nodeById.get("dot-product")!;
+  assert.equal(mergedDot.origin, "in_document");
+  assert.deepEqual(mergedDot.sourceChunkIds.sort(), ["chunk-0", "src_ch2__chunk-0"]);
+
+  // Redirect map should point dropped new-slice ID -> surviving existing ID
+  assert.deepEqual(nodeIdRedirects, { "src_ch2__dot-dup": "dot-product" });
+}
+
+function testTimestampedProgressAndDriveMerges(): void {
+  const laptop: DriveProgressFile = {
+    schemaVersion: 1,
+    graphId: "g1",
+    updatedAt: "2026-12-21T10:05:00.000Z",
+    concepts: {
+      a: { understood: true, updatedAt: "2026-12-21T10:00:00.000Z" },
+      b: { understood: false, updatedAt: "2026-12-21T10:05:00.000Z" }, // unmarked later
+      c: { understood: true, updatedAt: "2026-12-21T10:02:00.000Z" },
+    },
+  };
+
+  const phone: DriveProgressFile = {
+    schemaVersion: 1,
+    graphId: "g1",
+    updatedAt: "2026-12-21T10:04:00.000Z",
+    concepts: {
+      a: { understood: false, updatedAt: "2026-12-21T10:04:00.000Z" }, // unmarked later on phone
+      b: { understood: true, updatedAt: "2026-12-21T10:01:00.000Z" },  // older mark
+      d: { understood: true, updatedAt: "2026-12-21T10:03:00.000Z" },
+    },
+  };
+
+  const merged = mergeProgressFiles(laptop, phone);
+  assert.equal(merged.concepts.a.understood, false, "Phone newer unmark must win");
+  assert.equal(merged.concepts.b.understood, false, "Laptop newer unmark must win");
+  assert.equal(merged.concepts.c.understood, true, "Laptop-only concept preserved");
+  assert.equal(merged.concepts.d.understood, true, "Phone-only concept preserved");
+
+  // Progress remap after merge collision picks newer timestamp
+  const remapped = remapProgressWithRedirects(
+    {
+      schemaVersion: 1,
+      graphId: "g1",
+      updatedAt: "2026-12-21T10:05:00.000Z",
+      concepts: {
+        "dot-product": { understood: false, updatedAt: "2026-12-21T10:00:00.000Z" },
+        "src_ch2__dot-dup": { understood: true, updatedAt: "2026-12-21T10:06:00.000Z" },
+      },
+    },
+    { "src_ch2__dot-dup": "dot-product" },
+    "2026-12-21T10:07:00.000Z"
+  );
+  assert.equal(remapped.concepts["src_ch2__dot-dup"], undefined);
+  assert.equal(remapped.concepts["dot-product"].understood, true, "Newer timestamp wins collision");
+
+  // Index merge respects tombstones
+  const remoteIdx: DriveIndex = {
+    schemaVersion: 1,
+    folderId: "folder-1",
+    updatedAt: "2026-12-21T10:02:00.000Z",
+    graphs: {
+      g1: {
+        id: "g1",
+        title: "Graph 1",
+        graphFileId: "gf1",
+        explanationsFileId: "ef1",
+        progressFileId: "pf1",
+        sourcePdfs: [],
+        nodeCount: 10,
+        understoodCount: 2,
+        updatedAt: "2026-12-21T10:02:00.000Z",
+        deletedAt: "2026-12-21T10:03:00.000Z",
+      },
+    },
+  };
+  const localIdx: DriveIndex = {
+    schemaVersion: 1,
+    folderId: "folder-1",
+    updatedAt: "2026-12-21T10:01:00.000Z",
+    graphs: {
+      g1: {
+        id: "g1",
+        title: "Graph 1",
+        graphFileId: "gf1",
+        explanationsFileId: "ef1",
+        progressFileId: "pf1",
+        sourcePdfs: [],
+        nodeCount: 10,
+        understoodCount: 3,
+        updatedAt: "2026-12-21T10:01:00.000Z",
+      },
+    },
+  };
+  const mergedIdx = mergeIndexFiles(remoteIdx, localIdx);
+  assert.ok(mergedIdx.graphs.g1.deletedAt, "Newer remote tombstone must be preserved");
+
+  // Explanations merge unions entries & remaps redirect keys
+  const remoteExp: DriveExplanationsFile = {
+    schemaVersion: 1,
+    graphId: "g1",
+    updatedAt: "2026-12-21T10:00:00.000Z",
+    entries: {
+      "a::": {
+        targetNodeId: "a",
+        targetLabel: "A",
+        origin: "in_document",
+        explanation: "Exp A",
+        analogy: "Analogy A",
+        knownPrereqsUsed: [],
+        missingPrereqsFlagged: [],
+        sourceChunks: [],
+      },
+    },
+  };
+  const localExp: DriveExplanationsFile = {
+    schemaVersion: 1,
+    graphId: "g1",
+    updatedAt: "2026-12-21T10:01:00.000Z",
+    entries: {
+      "b::src_ch2__dot-dup": {
+        targetNodeId: "b",
+        targetLabel: "B",
+        origin: "in_document",
+        explanation: "Exp B",
+        analogy: "Analogy B",
+        knownPrereqsUsed: [],
+        missingPrereqsFlagged: [],
+        sourceChunks: [],
+      },
+    },
+  };
+  const mergedExp = mergeExplanationsFiles(remoteExp, localExp);
+  assert.ok(mergedExp.entries["a::"]);
+  assert.ok(mergedExp.entries["b::src_ch2__dot-dup"]);
+
+  const remappedExp = remapExplanationsWithRedirects(mergedExp, {
+    "src_ch2__dot-dup": "dot-product",
+  });
+  assert.ok(remappedExp.entries["b::dot-product"]);
+  assert.equal(remappedExp.entries["b::src_ch2__dot-dup"], undefined);
+}
+
 try {
   testCyclicGraph();
   testApplyMergePlan();
-  console.log("ALL GRAPH TESTS PASSED");
+  testAttachMergePreservesExistingIdsAndRedirects();
+  testTimestampedProgressAndDriveMerges();
+  console.log("ALL GRAPH & DRIVE MERGE TESTS PASSED");
   process.exit(0);
 } catch (error) {
   console.error("GRAPH TEST FAILED:", error);

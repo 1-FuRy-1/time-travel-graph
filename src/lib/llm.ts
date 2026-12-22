@@ -1,5 +1,6 @@
 import { GoogleGenAI } from "@google/genai";
 import { z } from "zod";
+import type { MergeGraphInput } from "@/types/drive";
 import {
   MergePlanSchema,
   MissingPrereqFlagSchema,
@@ -9,15 +10,21 @@ import {
   type ExternalReference,
   type MergePlan,
   type RawLLMGraph,
-  type StoredDocument,
 } from "@/types/graph";
 
 const MODEL_NAME = "gemini-2.5-flash";
 
+export class MissingApiKeyError extends Error {
+  constructor() {
+    super("MISSING_API_KEY");
+    this.name = "MissingApiKeyError";
+  }
+}
+
 function getClient(userApiKey?: string): GoogleGenAI {
-  const apiKey = userApiKey?.trim() || process.env.GEMINI_API_KEY?.trim();
+  const apiKey = userApiKey?.trim();
   if (!apiKey) {
-    throw new Error("Missing Gemini API key. Set GEMINI_API_KEY or pass x-user-api-key.");
+    throw new MissingApiKeyError();
   }
   return new GoogleGenAI({ apiKey });
 }
@@ -47,6 +54,32 @@ export function safeParseLLMJson<T>(rawText: string, schema: z.ZodSchema<T>): T 
   return schema.parse(parsed);
 }
 
+/**
+ * Verifies a user-supplied Gemini API key with a lightweight zero-token model lookup.
+ * Never logs, caches, or stores the key.
+ */
+export async function verifyGeminiApiKey(
+  apiKey: string
+): Promise<{ valid: true } | { valid: false; error: string }> {
+  const trimmed = apiKey.trim();
+  if (!trimmed) {
+    return { valid: false, error: "MISSING_API_KEY" };
+  }
+
+  try {
+    const ai = new GoogleGenAI({ apiKey: trimmed });
+    await ai.models.get({ model: MODEL_NAME });
+    return { valid: true };
+  } catch (error) {
+    const rawMsg = error instanceof Error ? error.message : "Invalid API key";
+    // Return a concise sanitized message without echoing the key
+    const sanitized = rawMsg.includes(trimmed)
+      ? "Invalid Gemini API key."
+      : rawMsg.slice(0, 200);
+    return { valid: false, error: sanitized };
+  }
+}
+
 const OcrTranscriptionSchema = z.object({
   pages: z.array(
     z.object({
@@ -58,7 +91,7 @@ const OcrTranscriptionSchema = z.object({
 
 export async function transcribeHandwrittenPages(
   pages: { pageNumber: number; mimeType: string; imageBase64: string }[],
-  apiKey?: string
+  apiKey: string
 ): Promise<{ pageNumber: number; text: string }[]> {
   const ai = getClient(apiKey);
 
@@ -95,7 +128,7 @@ export async function transcribeHandwrittenPages(
 
 export async function extractConceptGraph(
   chunks: DocumentChunk[],
-  apiKey?: string
+  apiKey: string
 ): Promise<RawLLMGraph> {
   const ai = getClient(apiKey);
 
@@ -131,33 +164,54 @@ export async function extractConceptGraph(
   return safeParseLLMJson(text, RawLLMGraphSchema);
 }
 
+function prefixIfNeeded(id: string, prefix: string): string {
+  return id.startsWith(prefix) ? id : `${prefix}${id}`;
+}
+
+/**
+ * Generates a compact merge plan from lightweight graph summaries (nodes + edges only, no chunk text).
+ * In `attach` mode, instructs the model to preserve existing graph node IDs (index 0) as `keepNodeId`.
+ */
 export async function generateMergePlan(
-  docs: StoredDocument[],
-  apiKey?: string
+  graphs: MergeGraphInput[],
+  mode: "attach" | "combine",
+  apiKey: string
 ): Promise<MergePlan> {
   const ai = getClient(apiKey);
 
-  const summary = docs.map((doc) => ({
-    docId: doc.id,
-    title: doc.title,
-    pageRange: doc.pageRange,
-    nodes: doc.graph.nodes.map((node) => ({
-      id: `${doc.id}__${node.id}`,
-      label: node.label,
-      origin: node.origin,
-      shortSummary: node.shortSummary,
-    })),
-  }));
+  const summary = graphs.map((g, idx) => {
+    const keepUnprefixed = mode === "attach" && idx === 0;
+    const prefix = `${g.sourceId || g.id}__`;
+
+    return {
+      graphId: g.id,
+      role: keepUnprefixed ? "existing_graph" : "new_slice",
+      title: g.title,
+      pageRange: g.pageRange,
+      nodes: g.nodes.map((node) => ({
+        id: keepUnprefixed ? node.id : prefixIfNeeded(node.id, prefix),
+        label: node.label,
+        origin: node.origin,
+        shortSummary: node.shortSummary,
+      })),
+    };
+  });
+
+  const attachInstruction =
+    mode === "attach"
+      ? "IMPORTANT: Whenever a concept in a `new_slice` duplicates a concept in `existing_graph`, ALWAYS set `keepNodeId` to the `existing_graph` node ID and `dropNodeId` to the `new_slice` node ID."
+      : "Keep the best canonical node ID as `keepNodeId` and remove `dropNodeId`.";
 
   const prompt = [
-    "You are merging concept graphs extracted from multiple sequential slices of a larger document.",
-    "Identify duplicate concepts referring to the exact same idea across different slices (return them in `merges`, keeping the best canonical node ID as `keepNodeId` and removing `dropNodeId`).",
-    "Also identify important prerequisite relationships across slices (return them in `crossEdges` with `source`, `target`, `weight` in [0.1, 1], and `reason`).",
-    "Use ONLY the exact prefixed node IDs provided below.",
+    "You are merging concept graphs extracted from multiple PDF slices or documents.",
+    "Identify duplicate concepts referring to the exact same idea across different graphs (return them in `merges`).",
+    attachInstruction,
+    "Also identify important prerequisite relationships across graphs (return them in `crossEdges` with `source`, `target`, `weight` in [0.1, 1], and `reason`).",
+    "Use ONLY the exact node IDs provided below.",
     "Return ONLY compact MergePlan JSON matching:",
     '{ "merges": [{ "keepNodeId": string, "dropNodeId": string, "reason": string }], "crossEdges": [{ "source": string, "target": string, "weight": number, "reason": string }] }',
     "",
-    "SLICE NODE SUMMARIES:",
+    "GRAPH NODE SUMMARIES:",
     JSON.stringify(summary, null, 2),
   ].join("\n");
 
@@ -188,7 +242,7 @@ export async function generateConstrainedExplanation(params: {
   missingNodes: ConceptNode[];
   sourceChunks: DocumentChunk[];
   externalReference?: ExternalReference | null;
-  apiKey?: string;
+  apiKey: string;
 }): Promise<LLMExplanationOutput> {
   const { targetNode, knownNodes, missingNodes, sourceChunks, externalReference, apiKey } = params;
   const ai = getClient(apiKey);

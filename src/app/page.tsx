@@ -1,148 +1,215 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { StarAtlasCanvas } from "@/components/atlas/StarAtlasCanvas";
-import { ReadingPanel } from "@/components/panel/ReadingPanel";
-import { TopBar } from "@/components/panel/TopBar";
-import sample40Data from "@/fixtures/sample-40.json";
-import { computeTowerLayout } from "@/lib/tower-layout";
+import { useEffect } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { ArrowRight, CheckCircle2, Cloud, KeyRound, Loader2, Sparkles } from "lucide-react";
+import {
+  FolderSetupCard,
+  GeminiKeySetupCard,
+  MissingGoogleEnvNotice,
+  ReconnectDriveBanner,
+} from "@/components/drive/DriveGate";
+import { useDrive } from "@/lib/drive/context";
 import { ATLAS_PALETTE } from "@/styles/atlas-tokens";
-import type { DocumentChunk, ExplainResponse, StoredDocument } from "@/types/graph";
 
-const SAMPLE_DOC = sample40Data as unknown as StoredDocument;
+export default function LandingPage() {
+  const router = useRouter();
+  const {
+    envConfig,
+    authStatus,
+    setupStep,
+    isFirstTimeUser,
+    driveError,
+    busy,
+    signIn,
+  } = useDrive();
 
-const INITIAL_UNDERSTOOD_IDS = [
-  "dot-product",
-  "matrix-multiplication",
-  "probability-distribution",
-  "vector-space",
-  "softmax",
-  "linear-projection",
-  "cosine-similarity",
-  "subword-tokenization",
-  "byte-pair-encoding",
-  "token-embeddings",
-];
-
-function getDefaultSelectedNodeId(doc: StoredDocument): string | null {
-  if (doc.graph.nodes.some((n) => n.id === "scaled-dot-product-attention")) {
-    return "scaled-dot-product-attention";
-  }
-  const firstCached = Object.values(doc.explanationCache)[0];
-  if (firstCached && doc.graph.nodes.some((n) => n.id === firstCached.targetNodeId)) {
-    return firstCached.targetNodeId;
-  }
-  return doc.graph.nodes[0]?.id ?? null;
-}
-
-/**
- * Collects all prerequisite nodes and edges leading into `selectedNodeId`
- * (traversing `source -> target` edges backwards).
- */
-function getActivePrerequisitePath(
-  doc: StoredDocument,
-  selectedNodeId: string | null
-): { nodeIds: Set<string>; edgeIds: Set<string> } {
-  const nodeIds = new Set<string>();
-  const edgeIds = new Set<string>();
-  if (!selectedNodeId) return { nodeIds, edgeIds };
-
-  const incomingByTarget = new Map<string, typeof doc.graph.edges>();
-  for (const edge of doc.graph.edges) {
-    const list = incomingByTarget.get(edge.target) ?? [];
-    list.push(edge);
-    incomingByTarget.set(edge.target, list);
-  }
-
-  const queue: string[] = [selectedNodeId];
-  nodeIds.add(selectedNodeId);
-
-  while (queue.length > 0) {
-    const current = queue.shift()!;
-    for (const edge of incomingByTarget.get(current) ?? []) {
-      edgeIds.add(edge.id);
-      if (!nodeIds.has(edge.source)) {
-        nodeIds.add(edge.source);
-        queue.push(edge.source);
-      }
+  useEffect(() => {
+    if (setupStep === "ready") {
+      router.replace("/dashboard");
     }
-  }
+  }, [router, setupStep]);
 
-  return { nodeIds, edgeIds };
-}
+  const isSigningIn = authStatus === "signing_in" || busy;
 
-export default function HomePage() {
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(() =>
-    getDefaultSelectedNodeId(SAMPLE_DOC)
-  );
-  const [understoodIds, setUnderstoodIds] = useState<string[]>(INITIAL_UNDERSTOOD_IDS);
-
-  const layout = useMemo(() => computeTowerLayout(SAMPLE_DOC), []);
-
-  const chunksById = useMemo(() => {
-    const map = new Map<string, DocumentChunk>();
-    for (const chunk of SAMPLE_DOC.chunks) {
-      map.set(chunk.id, chunk);
-    }
-    return map;
-  }, []);
-
-  const selectedNode = useMemo(
-    () => SAMPLE_DOC.graph.nodes.find((n) => n.id === selectedNodeId) ?? null,
-    [selectedNodeId]
-  );
-
-  const activeExplanation: ExplainResponse | null = useMemo(() => {
-    if (!selectedNodeId) return null;
-    for (const resp of Object.values(SAMPLE_DOC.explanationCache)) {
-      if (resp.targetNodeId === selectedNodeId) return resp;
-    }
-    return null;
-  }, [selectedNodeId]);
-
-  const activePath = useMemo(
-    () => getActivePrerequisitePath(SAMPLE_DOC, selectedNodeId),
-    [selectedNodeId]
-  );
-
-  const handleToggleUnderstood = (nodeId: string) => {
-    setUnderstoodIds((prev) =>
-      prev.includes(nodeId) ? prev.filter((id) => id !== nodeId) : [...prev, nodeId]
-    );
-  };
+  const steps = [
+    { id: 1, label: "Google Sign-In", done: setupStep !== "signed_out" },
+    { id: 2, label: "Drive Folder", done: setupStep === "api_key" || setupStep === "ready" },
+    { id: 3, label: "Gemini API Key", done: setupStep === "ready" },
+  ];
 
   return (
     <div
-      className="flex h-screen w-screen flex-col overflow-hidden"
-      style={{ backgroundColor: ATLAS_PALETTE.background }}
+      className="flex min-h-screen w-screen flex-col overflow-y-auto"
+      style={{ backgroundColor: ATLAS_PALETTE.background, color: ATLAS_PALETTE.text }}
     >
-      <TopBar
-        docTitle={SAMPLE_DOC.title}
-        understoodCount={understoodIds.length}
-        totalCount={SAMPLE_DOC.graph.nodes.length}
-      />
-      <main className="flex min-h-0 flex-1 overflow-hidden">
-        <section className="h-full w-2/3 min-w-0">
-          <StarAtlasCanvas
-            doc={SAMPLE_DOC}
-            layout={layout}
-            understoodNodeIds={understoodIds}
-            selectedNodeId={selectedNodeId}
-            activePathNodeIds={activePath.nodeIds}
-            activeEdgeIds={activePath.edgeIds}
-            onSelectNode={setSelectedNodeId}
-          />
-        </section>
-        <section className="h-full w-1/3 min-w-[340px] max-w-[520px]">
-          <ReadingPanel
-            node={selectedNode}
-            explanation={activeExplanation}
-            chunksById={chunksById}
-            isUnderstood={selectedNode ? understoodIds.includes(selectedNode.id) : false}
-            onToggleUnderstood={handleToggleUnderstood}
-            onSelectNode={setSelectedNodeId}
-          />
-        </section>
+      <ReconnectDriveBanner />
+
+      <main className="mx-auto flex w-full max-w-2xl flex-1 flex-col items-center justify-center px-6 py-12">
+        <div className="mb-8 text-center">
+          <div
+            className="font-atlas-sans mx-auto mb-3 inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium"
+            style={{
+              backgroundColor: ATLAS_PALETTE.goldBg,
+              borderColor: ATLAS_PALETTE.goldBorder,
+              color: ATLAS_PALETTE.gold,
+            }}
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            Private Google Drive Knowledge Atlas
+          </div>
+          <h1
+            className="font-atlas-serif text-4xl font-semibold tracking-tight sm:text-5xl"
+            style={{ color: ATLAS_PALETTE.text }}
+          >
+            Star Atlas
+          </h1>
+          <p
+            className="font-atlas-sans mx-auto mt-3 max-w-lg text-sm leading-relaxed sm:text-base"
+            style={{ color: ATLAS_PALETTE.textMuted }}
+          >
+            Turn lecture PDFs and handwritten notes into an interactive 3D prerequisite tower.
+            Your graphs, progress, and PDFs live strictly in your own Google Drive.
+          </p>
+        </div>
+
+        {/* 3-Step Setup Progress Indicator once signed in */}
+        {setupStep !== "signed_out" && (
+          <div className="font-atlas-sans mb-6 flex w-full max-w-lg items-center justify-between gap-2">
+            {steps.map((step, idx) => (
+              <div key={step.id} className="flex flex-1 items-center gap-2">
+                <div
+                  className="flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-medium"
+                  style={{
+                    backgroundColor: step.done ? ATLAS_PALETTE.goldBg : ATLAS_PALETTE.panelSurface,
+                    borderColor: step.done ? ATLAS_PALETTE.goldBorder : ATLAS_PALETTE.panelBorder,
+                    color: step.done ? ATLAS_PALETTE.gold : ATLAS_PALETTE.textMuted,
+                  }}
+                >
+                  {step.done ? (
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                  ) : (
+                    <span className="tabular-nums">{step.id}</span>
+                  )}
+                  <span className="hidden sm:inline">{step.label}</span>
+                </div>
+                {idx < steps.length - 1 && (
+                  <div
+                    className="h-px flex-1"
+                    style={{ backgroundColor: ATLAS_PALETTE.panelBorder }}
+                  />
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div
+          className="w-full max-w-lg rounded-xl border p-6 shadow-xl sm:p-8"
+          style={{
+            backgroundColor: ATLAS_PALETTE.panelBg,
+            borderColor: ATLAS_PALETTE.panelBorder,
+          }}
+        >
+          {setupStep === "signed_out" && (
+            <div className="space-y-5">
+              {!envConfig.configured && (
+                <MissingGoogleEnvNotice missingVars={envConfig.missingVars} />
+              )}
+
+              {driveError && (
+                <div
+                  className="font-atlas-sans rounded border px-3 py-2 text-xs"
+                  style={{
+                    backgroundColor: ATLAS_PALETTE.coralBg,
+                    borderColor: ATLAS_PALETTE.coralBorder,
+                    color: ATLAS_PALETTE.coral,
+                  }}
+                >
+                  {driveError.message}
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => void signIn()}
+                disabled={isSigningIn || !envConfig.clientId}
+                className="font-atlas-sans flex w-full items-center justify-center gap-2.5 rounded-md border px-4 py-3 text-sm font-semibold transition-colors disabled:opacity-55"
+                style={{
+                  backgroundColor: ATLAS_PALETTE.gold,
+                  borderColor: ATLAS_PALETTE.gold,
+                  color: "#070B16",
+                }}
+              >
+                {isSigningIn ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Connecting to Google...
+                  </>
+                ) : (
+                  <>
+                    <Cloud className="h-4 w-4" />
+                    Sign in with Google
+                  </>
+                )}
+              </button>
+
+              <div className="flex items-center gap-3">
+                <div className="h-px flex-1" style={{ backgroundColor: ATLAS_PALETTE.panelBorder }} />
+                <span className="font-atlas-sans text-xs" style={{ color: ATLAS_PALETTE.textMuted }}>
+                  or explore first
+                </span>
+                <div className="h-px flex-1" style={{ backgroundColor: ATLAS_PALETTE.panelBorder }} />
+              </div>
+
+              <Link
+                href="/demo"
+                className="font-atlas-sans flex w-full items-center justify-center gap-2 rounded-md border px-4 py-2.5 text-sm font-medium transition-colors hover:opacity-90"
+                style={{
+                  backgroundColor: ATLAS_PALETTE.panelSurface,
+                  borderColor: ATLAS_PALETTE.panelBorder,
+                  color: ATLAS_PALETTE.text,
+                }}
+              >
+                Try Demo (No Sign-In)
+                <ArrowRight className="h-4 w-4" />
+              </Link>
+
+              <div
+                className="font-atlas-sans grid gap-2 border-t pt-4 text-xs sm:grid-cols-2"
+                style={{ borderColor: ATLAS_PALETTE.panelBorder, color: ATLAS_PALETTE.textMuted }}
+              >
+                <div className="flex items-start gap-2">
+                  <Cloud className="mt-0.5 h-3.5 w-3.5 shrink-0" style={{ color: ATLAS_PALETTE.gold }} />
+                  <span>Narrow <code>drive.file</code> scope — token stays in memory only.</span>
+                </div>
+                <div className="flex items-start gap-2">
+                  <KeyRound className="mt-0.5 h-3.5 w-3.5 shrink-0" style={{ color: ATLAS_PALETTE.gold }} />
+                  <span>One free Gemini key powers OCR, graphs &amp; explanations.</span>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {setupStep === "folder" && <FolderSetupCard />}
+
+          {setupStep === "api_key" && (
+            <GeminiKeySetupCard
+              allowReadOnlySkip={!isFirstTimeUser}
+              stepBadgeLabel={isFirstTimeUser ? "Step 3 of 3 (Required)" : "Welcome Back"}
+              onVerified={() => router.push("/dashboard")}
+              onSkipReadOnly={() => router.push("/dashboard")}
+            />
+          )}
+
+          {setupStep === "ready" && (
+            <div className="font-atlas-sans flex flex-col items-center justify-center gap-3 py-8 text-sm">
+              <Loader2 className="h-5 w-5 animate-spin" style={{ color: ATLAS_PALETTE.gold }} />
+              <span style={{ color: ATLAS_PALETTE.textMuted }}>Opening your dashboard...</span>
+            </div>
+          )}
+        </div>
       </main>
     </div>
   );

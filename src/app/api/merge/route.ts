@@ -1,0 +1,114 @@
+import { NextRequest, NextResponse } from "next/server";
+import { UPLOAD_LIMITS } from "@/config/limits";
+import {
+  computeMergeCacheKey,
+  getCachedMergePlan,
+  saveCachedMergePlan,
+} from "@/lib/cache";
+import { applyStatelessMergePlan } from "@/lib/graph";
+import { generateMergePlan, MissingApiKeyError } from "@/lib/llm";
+import {
+  checkBurstRateLimit,
+  getRequiredUserApiKey,
+  isRequestBodyTooLarge,
+} from "@/lib/rate-limit";
+import { MergeRequestSchema } from "@/types/drive";
+
+export const maxDuration = 60;
+
+export async function POST(req: NextRequest) {
+  const userApiKey = getRequiredUserApiKey(req);
+  if (!userApiKey) {
+    return NextResponse.json({ error: "MISSING_API_KEY" }, { status: 401 });
+  }
+
+  const rate = checkBurstRateLimit(req, "merge");
+  if (!rate.allowed) {
+    return NextResponse.json(
+      { code: "RATE_LIMITED", error: "Too many merge requests. Please slow down." },
+      {
+        status: 429,
+        headers: { "Retry-After": String(rate.retryAfterSec) },
+      }
+    );
+  }
+
+  try {
+    const rawText = await req.text();
+    if (isRequestBodyTooLarge(Buffer.byteLength(rawText, "utf8"))) {
+      return NextResponse.json(
+        {
+          code: "PAYLOAD_TOO_LARGE",
+          error: `Merge payload exceeds ${UPLOAD_LIMITS.MAX_REQUEST_BODY_MB} MB limit (send nodes and edges only, no raw chunk text).`,
+        },
+        { status: 413 }
+      );
+    }
+
+    let rawBody: unknown;
+    try {
+      rawBody = JSON.parse(rawText);
+    } catch {
+      return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+    }
+
+    const parsed = MergeRequestSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: "Invalid merge payload", details: parsed.error.flatten() },
+        { status: 400 }
+      );
+    }
+
+    const { mode, graphs } = parsed.data;
+
+    // Cache strictly by server-computed SHA-256 of canonicalized mode + graph topology/nodes
+    const cacheKey = computeMergeCacheKey({
+      mode,
+      graphs: graphs.map((g, idx) => ({
+        role: mode === "attach" && idx === 0 ? "existing" : "slice",
+        prefix: mode === "attach" && idx === 0 ? "" : g.sourceId || g.id,
+        nodes: g.nodes.map((n) => ({
+          id: n.id,
+          label: n.label,
+          origin: n.origin,
+          shortSummary: n.shortSummary,
+        })),
+        edges: g.edges.map((e) => ({
+          source: e.source,
+          target: e.target,
+          weight: e.weight,
+        })),
+      })),
+    });
+
+    let plan = await getCachedMergePlan(cacheKey);
+    let cached = false;
+
+    if (plan) {
+      cached = true;
+    } else {
+      plan = await generateMergePlan(graphs, mode, userApiKey);
+      await saveCachedMergePlan(cacheKey, plan);
+    }
+
+    const { graph: mergedGraph, nodeIdRedirects } = applyStatelessMergePlan(graphs, plan, mode);
+
+    return NextResponse.json(
+      {
+        plan,
+        mergedGraph,
+        nodeIdRedirects,
+        cached,
+      },
+      { status: 200 }
+    );
+  } catch (error) {
+    if (error instanceof MissingApiKeyError) {
+      return NextResponse.json({ error: "MISSING_API_KEY" }, { status: 401 });
+    }
+    const message = error instanceof Error ? error.message : "Failed to merge graphs";
+    const status = /429|quota|rate limit/i.test(message) ? 429 : 500;
+    return NextResponse.json({ error: message }, { status });
+  }
+}
