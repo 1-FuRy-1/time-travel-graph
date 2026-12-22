@@ -7,7 +7,7 @@ import {
 } from "@/lib/cache";
 import { chunkDocument, chunkPages } from "@/lib/chunker";
 import { buildValidDAG, prefixSliceGraph } from "@/lib/graph";
-import { extractConceptGraph, MissingApiKeyError } from "@/lib/llm";
+import { extractConceptGraph, GeminiApiError, MissingApiKeyError } from "@/lib/llm";
 import {
   checkBurstRateLimit,
   getRequiredUserApiKey,
@@ -150,8 +150,16 @@ export async function POST(req: NextRequest) {
     if (error instanceof MissingApiKeyError) {
       return NextResponse.json({ error: "MISSING_API_KEY" }, { status: 401 });
     }
-    const message = error instanceof Error ? error.message : "Failed to extract concept graph";
-    const status = /429|quota|rate limit/i.test(message) ? 429 : 500;
-    return NextResponse.json({ error: message }, { status });
+    if (error instanceof GeminiApiError) {
+      return NextResponse.json(
+        { error: error.message, retryable: error.retryable },
+        { status: error.status }
+      );
+    }
+    console.error("[api/extract] Unexpected error:", error);
+    return NextResponse.json(
+      { error: "Failed to extract concept graph. Please retry.", retryable: true },
+      { status: 500 }
+    );
   }
 }

@@ -199,6 +199,10 @@ export async function loadGraphBundle(entry: DriveIndexGraphEntry): Promise<{
   return { graphFile, explanationsFile, progressFile, warnings };
 }
 
+function cleanGraphFileStem(graphId: string): string {
+  return graphId.startsWith("graph_") ? graphId.slice("graph_".length) : graphId;
+}
+
 export async function createGraphBundleInDrive(params: {
   folderId: string;
   indexFileId: string;
@@ -225,21 +229,22 @@ export async function createGraphBundleInDrive(params: {
   const explanationsData = makeEmptyExplanations(graphId);
   const progressData = makeEmptyProgress(graphId);
 
+  const fileStem = cleanGraphFileStem(graphId);
   const [graphMeta, explanationsMeta, progressMeta] = await Promise.all([
     createJsonFile({
-      name: `graph_${graphId}.json`,
+      name: `graph_${fileStem}.json`,
       folderId,
       data: graphData,
       appProperties: { role: "graph", graphId },
     }),
     createJsonFile({
-      name: `explanations_${graphId}.json`,
+      name: `explanations_${fileStem}.json`,
       folderId,
       data: explanationsData,
       appProperties: { role: "explanations", graphId },
     }),
     createJsonFile({
-      name: `progress_${graphId}.json`,
+      name: `progress_${fileStem}.json`,
       folderId,
       data: progressData,
       appProperties: { role: "progress", graphId },
@@ -390,10 +395,11 @@ export async function rebuildIndexFromFolder(
     try {
       const graphFile = await downloadJsonFile(graphFileId, DriveGraphFileSchema);
 
+      const fileStem = cleanGraphFileStem(graphId);
       let explanationsFileId = explanationsById.get(graphId);
       if (!explanationsFileId) {
         const meta = await createJsonFile({
-          name: `explanations_${graphId}.json`,
+          name: `explanations_${fileStem}.json`,
           folderId,
           data: makeEmptyExplanations(graphId),
           appProperties: { role: "explanations", graphId },
@@ -405,7 +411,7 @@ export async function rebuildIndexFromFolder(
       let understoodCount = 0;
       if (!progressFileId) {
         const meta = await createJsonFile({
-          name: `progress_${graphId}.json`,
+          name: `progress_${fileStem}.json`,
           folderId,
           data: makeEmptyProgress(graphId),
           appProperties: { role: "progress", graphId },

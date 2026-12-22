@@ -7,7 +7,9 @@ import {
   Cloud,
   ExternalLink,
   FileText,
+  FolderOpen,
   KeyRound,
+  Loader2,
   LogOut,
   Paperclip,
   Plus,
@@ -15,7 +17,12 @@ import {
   Trash2,
 } from "lucide-react";
 import { PdfIngestModal } from "@/components/dashboard/DashboardModals";
-import { GeminiKeyModal, ReconnectDriveBanner } from "@/components/drive/DriveGate";
+import {
+  FolderOptionsModal,
+  GeminiKeyModal,
+  ReconnectDriveBanner,
+} from "@/components/drive/DriveGate";
+import { saveReturnRoute } from "@/lib/drive/auth";
 import { useDrive } from "@/lib/drive/context";
 import { ATLAS_PALETTE } from "@/styles/atlas-tokens";
 import type { DriveIndexGraphEntry } from "@/types/drive";
@@ -24,6 +31,8 @@ export default function DashboardPage() {
   const router = useRouter();
   const {
     authStatus,
+    hydrating,
+    folderName,
     driveIndex,
     geminiApiKey,
     syncStatus,
@@ -32,9 +41,11 @@ export default function DashboardPage() {
     signOut,
     openKeyModal,
     busy,
+    folderBusy,
   } = useDrive();
 
   const [newModalOpen, setNewModalOpen] = useState(false);
+  const [folderOptionsOpen, setFolderOptionsOpen] = useState(false);
   const [attachTarget, setAttachTarget] = useState<DriveIndexGraphEntry | null>(null);
 
   const graphs = useMemo(() => {
@@ -80,6 +91,18 @@ export default function DashboardPage() {
     });
   };
 
+  if (hydrating) {
+    return (
+      <div
+        className="font-atlas-sans flex h-screen w-screen flex-col items-center justify-center gap-3"
+        style={{ backgroundColor: ATLAS_PALETTE.background, color: ATLAS_PALETTE.textMuted }}
+      >
+        <Loader2 className="h-6 w-6 animate-spin" style={{ color: ATLAS_PALETTE.gold }} />
+        <span className="text-sm">Restoring your Google Drive session...</span>
+      </div>
+    );
+  }
+
   if (authStatus === "signed_out" || !driveIndex) {
     return (
       <div
@@ -88,12 +111,12 @@ export default function DashboardPage() {
       >
         <h1 className="font-atlas-serif text-2xl font-semibold">Sign in to view your Dashboard</h1>
         <p className="font-atlas-sans mt-2 max-w-sm text-sm" style={{ color: ATLAS_PALETTE.textMuted }}>
-          Because OAuth tokens stay strictly in memory, reload sessions require signing back in to
-          read your Google Drive index.
+          Sign in with Google to load your Drive folder and saved knowledge graphs.
         </p>
         <div className="mt-5 flex items-center gap-3">
           <Link
             href="/"
+            onClick={() => saveReturnRoute("/dashboard")}
             className="font-atlas-sans rounded-md border px-4 py-2 text-sm font-semibold"
             style={{
               backgroundColor: ATLAS_PALETTE.gold,
@@ -147,6 +170,26 @@ export default function DashboardPage() {
         </div>
 
         <div className="flex items-center gap-2 text-xs">
+          <button
+            type="button"
+            onClick={() => setFolderOptionsOpen(true)}
+            disabled={folderBusy !== null}
+            className="hidden items-center gap-1.5 rounded border px-2.5 py-1.5 font-medium disabled:opacity-50 md:inline-flex"
+            style={{
+              backgroundColor: ATLAS_PALETTE.panelSurface,
+              borderColor: ATLAS_PALETTE.panelBorder,
+              color: ATLAS_PALETTE.textMuted,
+            }}
+            title="Switch or create a Google Drive folder"
+          >
+            {folderBusy !== null ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <FolderOpen className="h-3.5 w-3.5" />
+            )}
+            <span>Folder: {folderName || "Star Atlas"}</span>
+          </button>
+
           <button
             type="button"
             onClick={openKeyModal}
@@ -378,6 +421,11 @@ export default function DashboardPage() {
           onSuccess={() => setAttachTarget(null)}
         />
       )}
+
+      <FolderOptionsModal
+        open={folderOptionsOpen}
+        onClose={() => setFolderOptionsOpen(false)}
+      />
 
       <GeminiKeyModal />
     </div>

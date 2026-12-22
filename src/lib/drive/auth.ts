@@ -29,29 +29,153 @@ export function getGoogleEnvConfig(): GoogleEnvConfig {
   };
 }
 
-// --- Strictly in-memory OAuth access token storage (never localStorage/sessionStorage/cookies) ---
+// --- Tab-scoped OAuth access token storage (sessionStorage + memory, NEVER localStorage) ---
+
+const SESSION_DRIVE_TOKEN_KEY = "star_atlas_drive_session";
+const LOCAL_DRIVE_FOLDER_KEY = "star_atlas_drive_folder";
+const SESSION_RETURN_TO_KEY = "star_atlas_return_to";
 
 let memoryAccessToken: string | null = null;
 let memoryTokenExpiresAt = 0;
 
+function readSessionToken(): { accessToken: string; expiresAt: number } | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.sessionStorage.getItem(SESSION_DRIVE_TOKEN_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { accessToken?: string; expiresAt?: number };
+    if (
+      typeof parsed.accessToken === "string" &&
+      parsed.accessToken.length > 0 &&
+      typeof parsed.expiresAt === "number" &&
+      Date.now() < parsed.expiresAt
+    ) {
+      return { accessToken: parsed.accessToken, expiresAt: parsed.expiresAt };
+    }
+    window.sessionStorage.removeItem(SESSION_DRIVE_TOKEN_KEY);
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function setMemoryAccessToken(token: string, expiresInSeconds = 3600): void {
+  const expiresAt = Date.now() + Math.max(60, expiresInSeconds - 60) * 1000;
   memoryAccessToken = token;
-  // Treat token as expired 60s early to avoid mid-request expiry races
-  memoryTokenExpiresAt = Date.now() + Math.max(60, expiresInSeconds - 60) * 1000;
+  memoryTokenExpiresAt = expiresAt;
+
+  if (typeof window !== "undefined") {
+    try {
+      window.sessionStorage.setItem(
+        SESSION_DRIVE_TOKEN_KEY,
+        JSON.stringify({ accessToken: token, expiresAt })
+      );
+    } catch {
+      // Ignore sessionStorage restrictions
+    }
+  }
 }
 
 export function getMemoryAccessToken(): string | null {
+  if (memoryAccessToken && Date.now() < memoryTokenExpiresAt) {
+    return memoryAccessToken;
+  }
+  const restored = readSessionToken();
+  if (restored) {
+    memoryAccessToken = restored.accessToken;
+    memoryTokenExpiresAt = restored.expiresAt;
+    return restored.accessToken;
+  }
   return memoryAccessToken;
 }
 
 export function isMemoryTokenExpired(): boolean {
-  if (!memoryAccessToken) return true;
-  return Date.now() >= memoryTokenExpiresAt;
+  if (memoryAccessToken && Date.now() < memoryTokenExpiresAt) {
+    return false;
+  }
+  const restored = readSessionToken();
+  if (restored) {
+    memoryAccessToken = restored.accessToken;
+    memoryTokenExpiresAt = restored.expiresAt;
+    return false;
+  }
+  return true;
 }
 
 export function clearMemoryAccessToken(): void {
   memoryAccessToken = null;
   memoryTokenExpiresAt = 0;
+  if (typeof window !== "undefined") {
+    try {
+      window.sessionStorage.removeItem(SESSION_DRIVE_TOKEN_KEY);
+    } catch {
+      // Ignore sessionStorage restrictions
+    }
+  }
+}
+
+// --- Saved Drive folder preference (localStorage so folder choice persists across sessions) ---
+
+export function saveSelectedFolder(folderId: string, folderName: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      LOCAL_DRIVE_FOLDER_KEY,
+      JSON.stringify({ folderId, folderName })
+    );
+  } catch {
+    // Ignore localStorage restrictions
+  }
+}
+
+export function readSelectedFolder(): { folderId: string; folderName: string } | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(LOCAL_DRIVE_FOLDER_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { folderId?: string; folderName?: string };
+    if (typeof parsed.folderId === "string" && parsed.folderId.length > 0) {
+      return {
+        folderId: parsed.folderId,
+        folderName: typeof parsed.folderName === "string" && parsed.folderName ? parsed.folderName : "Star Atlas",
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function clearSelectedFolder(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(LOCAL_DRIVE_FOLDER_KEY);
+  } catch {
+    // Ignore localStorage restrictions
+  }
+}
+
+export function saveReturnRoute(path: string): void {
+  if (typeof window === "undefined" || !path.startsWith("/") || path === "/") return;
+  try {
+    window.sessionStorage.setItem(SESSION_RETURN_TO_KEY, path);
+  } catch {
+    // Ignore sessionStorage restrictions
+  }
+}
+
+export function consumeReturnRoute(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const val = window.sessionStorage.getItem(SESSION_RETURN_TO_KEY);
+    if (val) {
+      window.sessionStorage.removeItem(SESSION_RETURN_TO_KEY);
+      return val.startsWith("/") ? val : null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 // --- Minimal global types for dynamically loaded Google scripts ---

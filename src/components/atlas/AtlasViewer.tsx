@@ -1,8 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import Link from "next/link";
-import { KeyRound, Loader2, Sparkles } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ReconnectDriveBanner } from "@/components/drive/DriveGate";
 import { StarAtlasCanvas } from "@/components/atlas/StarAtlasCanvas";
 import { ReadingPanel } from "@/components/panel/ReadingPanel";
@@ -24,7 +22,7 @@ interface AtlasViewerProps {
   onReconnectDrive?: () => void;
   hasGeminiKey?: boolean;
   onOpenKeyModal?: () => void;
-  onRequestExplain?: (nodeId: string) => Promise<ExplainResponse | null>;
+  onRequestExplain?: (nodeId: string, options?: { bypassCache?: boolean }) => Promise<ExplainResponse | null>;
 }
 
 function getActivePrerequisitePath(
@@ -89,7 +87,17 @@ export function AtlasViewer({
   });
 
   const [explaining, setExplaining] = useState(false);
+  const [explainStatus, setExplainStatus] = useState<string | null>(null);
   const [explainError, setExplainError] = useState<string | null>(null);
+  const slowTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (slowTimerRef.current !== null) {
+        window.clearTimeout(slowTimerRef.current);
+      }
+    };
+  }, []);
 
   const layout = useMemo(() => computeTowerLayout(doc), [doc]);
 
@@ -108,7 +116,6 @@ export function AtlasViewer({
 
   const activeExplanation: ExplainResponse | null = useMemo(() => {
     if (!selectedNodeId) return null;
-    // Prefer exact match with current understood ancestors if available
     const matches = Object.values(doc.explanationCache).filter(
       (resp) => resp.targetNodeId === selectedNodeId
     );
@@ -123,9 +130,10 @@ export function AtlasViewer({
   const handleSelectNode = (nodeId: string) => {
     setSelectedNodeId(nodeId);
     setExplainError(null);
+    setExplainStatus(null);
   };
 
-  const handleExplainClick = async () => {
+  const handleExplainClick = async (bypassCache = false) => {
     if (!selectedNodeId || !onRequestExplain) return;
     if (!hasGeminiKey) {
       onOpenKeyModal?.();
@@ -133,11 +141,30 @@ export function AtlasViewer({
     }
     setExplaining(true);
     setExplainError(null);
+    setExplainStatus(bypassCache ? "Regenerating explanation..." : "Generating explanation...");
+
+    if (slowTimerRef.current !== null) {
+      window.clearTimeout(slowTimerRef.current);
+    }
+    slowTimerRef.current = window.setTimeout(() => {
+      setExplainStatus("Primary model busy, retrying...");
+    }, 3500);
+
     try {
-      await onRequestExplain(selectedNodeId);
+      await onRequestExplain(selectedNodeId, { bypassCache });
+      setExplainStatus(null);
     } catch (err) {
-      setExplainError(err instanceof Error ? err.message : "Failed to generate explanation.");
+      setExplainError(
+        err instanceof Error
+          ? err.message
+          : "Could not generate an explanation right now. Please retry."
+      );
+      setExplainStatus(null);
     } finally {
+      if (slowTimerRef.current !== null) {
+        window.clearTimeout(slowTimerRef.current);
+        slowTimerRef.current = null;
+      }
       setExplaining(false);
     }
   };
@@ -177,80 +204,25 @@ export function AtlasViewer({
         </section>
 
         <section className="flex h-full w-1/3 min-w-[340px] max-w-[520px] flex-col">
-          {/* Keep ReadingPanel.tsx 100% visually unchanged; live explain / demo prompt sits cleanly above it */}
-          {selectedNode && !activeExplanation && (
-            <div
-              className="font-atlas-sans shrink-0 border-b border-l px-4 py-2.5 text-xs"
-              style={{
-                backgroundColor: ATLAS_PALETTE.panelSurface,
-                borderColor: ATLAS_PALETTE.panelBorder,
-                color: ATLAS_PALETTE.text,
-              }}
-            >
-              {mode === "demo" ? (
-                <div className="flex items-center justify-between gap-2">
-                  <span style={{ color: ATLAS_PALETTE.textMuted }}>
-                    Uncached demo node — sign in &amp; add a free Gemini key for live explanations.
-                  </span>
-                  <Link
-                    href="/"
-                    className="shrink-0 rounded border px-2.5 py-1 font-semibold"
-                    style={{
-                      backgroundColor: ATLAS_PALETTE.goldBg,
-                      borderColor: ATLAS_PALETTE.goldBorder,
-                      color: ATLAS_PALETTE.gold,
-                    }}
-                  >
-                    Sign In
-                  </Link>
-                </div>
-              ) : (
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span style={{ color: ATLAS_PALETTE.textMuted }}>
-                      {hasGeminiKey
-                        ? "Generate a tailored explanation from your known concepts."
-                        : "Add your free Gemini key to generate live explanations."}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => void handleExplainClick()}
-                      disabled={explaining}
-                      className="inline-flex shrink-0 items-center gap-1.5 rounded border px-2.5 py-1 font-semibold disabled:opacity-60"
-                      style={{
-                        backgroundColor: ATLAS_PALETTE.goldBg,
-                        borderColor: ATLAS_PALETTE.gold,
-                        color: ATLAS_PALETTE.gold,
-                      }}
-                    >
-                      {explaining ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : hasGeminiKey ? (
-                        <Sparkles className="h-3.5 w-3.5" />
-                      ) : (
-                        <KeyRound className="h-3.5 w-3.5" />
-                      )}
-                      {explaining ? "Explaining..." : hasGeminiKey ? "Explain" : "Add Key"}
-                    </button>
-                  </div>
-                  {explainError && (
-                    <p style={{ color: ATLAS_PALETTE.coral }}>{explainError}</p>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-
-          <div className="min-h-0 flex-1">
-            <ReadingPanel
-              node={selectedNode}
-              explanation={activeExplanation}
-              chunksById={chunksById}
-              isUnderstood={selectedNode ? understoodIds.includes(selectedNode.id) : false}
-              onToggleUnderstood={onToggleUnderstood}
-              onSelectNode={handleSelectNode}
-            />
-          </div>
+          <ReadingPanel
+            node={selectedNode}
+            explanation={activeExplanation}
+            chunksById={chunksById}
+            isUnderstood={selectedNode ? understoodIds.includes(selectedNode.id) : false}
+            onToggleUnderstood={onToggleUnderstood}
+            onSelectNode={handleSelectNode}
+            mode={mode}
+            hasGeminiKey={hasGeminiKey}
+            explaining={explaining}
+            explainStatus={explainStatus}
+            explainError={explainError}
+            onGenerateExplain={
+              mode === "drive" && onRequestExplain
+                ? () => void handleExplainClick(Boolean(activeExplanation))
+                : undefined
+            }
+            onOpenKeyModal={onOpenKeyModal}
+          />
         </section>
       </main>
     </div>

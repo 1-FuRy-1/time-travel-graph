@@ -6,7 +6,7 @@ import {
   saveCachedMergePlan,
 } from "@/lib/cache";
 import { applyStatelessMergePlan } from "@/lib/graph";
-import { generateMergePlan, MissingApiKeyError } from "@/lib/llm";
+import { GeminiApiError, generateMergePlan, MissingApiKeyError } from "@/lib/llm";
 import {
   checkBurstRateLimit,
   getRequiredUserApiKey,
@@ -107,8 +107,16 @@ export async function POST(req: NextRequest) {
     if (error instanceof MissingApiKeyError) {
       return NextResponse.json({ error: "MISSING_API_KEY" }, { status: 401 });
     }
-    const message = error instanceof Error ? error.message : "Failed to merge graphs";
-    const status = /429|quota|rate limit/i.test(message) ? 429 : 500;
-    return NextResponse.json({ error: message }, { status });
+    if (error instanceof GeminiApiError) {
+      return NextResponse.json(
+        { error: error.message, retryable: error.retryable },
+        { status: error.status }
+      );
+    }
+    console.error("[api/merge] Unexpected error:", error);
+    return NextResponse.json(
+      { error: "Failed to merge graphs. Please retry.", retryable: true },
+      { status: 500 }
+    );
   }
 }
