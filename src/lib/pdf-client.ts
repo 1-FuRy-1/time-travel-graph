@@ -20,20 +20,29 @@ export interface SlicedPdfPage {
   charCount: number;
 }
 
+export interface PageChunk {
+  startPage: number;
+  endPage: number;
+  pages: SlicedPdfPage[];
+  charCount: number;
+}
+
 export interface SlicePdfOptions {
   file: File;
   startPage: number;
   endPage: number;
   forceOcr: boolean;
   geminiApiKey: string;
+  existingPages?: Map<number, SlicedPdfPage>;
   onProgress?: (status: string, percent: number) => void;
   limits?: {
-    maxPagesPerSlice: number;
-    maxCharsPerSlice: number;
-    maxOcrPagesPerSlice: number;
-    maxOcrBatchImages: number;
-    maxOcrImageKb: number;
-    ocrAutoDetectMinChars: number;
+    maxPagesPerSlice?: number;
+    maxCharsPerSlice?: number;
+    maxOcrPagesPerSlice?: number;
+    maxOcrBatchImages?: number;
+    maxOcrImageKb?: number;
+    ocrAutoDetectMinChars?: number;
+    ocrAutoDetectMinWords?: number;
   };
 }
 
@@ -91,6 +100,94 @@ function pageHasImageOps(fnArray: number[], ops: PdfJsModule["OPS"]): boolean {
   return fnArray.some((fn) => imageOpCodes.has(fn));
 }
 
+function classifyPageForOcr(params: {
+  pageNumber: number;
+  extractedText: string;
+  hasImages: boolean;
+  forceOcr: boolean;
+  minChars: number;
+  minWords: number;
+}): { sendToOcr: boolean; reason: string; charCount: number; wordCount: number } {
+  const { extractedText, hasImages, forceOcr, minChars, minWords } = params;
+  const charCount = extractedText.length;
+  const wordCount = (extractedText.match(/[A-Za-z0-9]{2,}/g) ?? []).length;
+
+  if (forceOcr) {
+    return { sendToOcr: true, reason: "manual force OCR enabled", charCount, wordCount };
+  }
+  // Pages with real selectable text must NOT be sent to OCR just because they contain graphs/charts.
+  if (charCount >= minChars && wordCount >= minWords) {
+    return {
+      sendToOcr: false,
+      reason: "has selectable text (skipping OCR despite any graphs/images)",
+      charCount,
+      wordCount,
+    };
+  }
+  if (!hasImages) {
+    return {
+      sendToOcr: false,
+      reason: "no embedded images detected",
+      charCount,
+      wordCount,
+    };
+  }
+  return {
+    sendToOcr: true,
+    reason:
+      charCount === 0
+        ? "image-only scanned page (0 chars)"
+        : `low text (${charCount} chars, ${wordCount} words) with embedded image`,
+    charCount,
+    wordCount,
+  };
+}
+
+/**
+ * Splits extracted pages sequentially into strictly disjoint chunks respecting BOTH
+ * maxPages (default 13) and maxChars (default 42,000). Never duplicates boundary pages.
+ */
+export function splitPagesIntoChunks(
+  pages: SlicedPdfPage[],
+  maxPages: number = UPLOAD_LIMITS.AUTO_CHUNK_MAX_PAGES,
+  maxChars: number = UPLOAD_LIMITS.AUTO_CHUNK_MAX_CHARS
+): PageChunk[] {
+  const sorted = [...pages].sort((a, b) => a.pageNumber - b.pageNumber);
+  const chunks: PageChunk[] = [];
+  let current: SlicedPdfPage[] = [];
+  let currentChars = 0;
+
+  for (const page of sorted) {
+    const wouldExceedPages = current.length >= maxPages;
+    const wouldExceedChars = current.length > 0 && currentChars + page.text.length > maxChars;
+
+    if (wouldExceedPages || wouldExceedChars) {
+      chunks.push({
+        startPage: current[0].pageNumber,
+        endPage: current[current.length - 1].pageNumber,
+        pages: current,
+        charCount: currentChars,
+      });
+      current = [];
+      currentChars = 0;
+    }
+
+    current.push(page);
+    currentChars += page.text.length;
+  }
+
+  if (current.length > 0) {
+    chunks.push({
+      startPage: current[0].pageNumber,
+      endPage: current[current.length - 1].pageNumber,
+      pages: current,
+      charCount: currentChars,
+    });
+  }
+
+  return chunks;
+}
+
 async function renderPageToCompressedBase64(
   page: PDFPageProxy,
   maxKb: number
@@ -141,6 +238,20 @@ async function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+async function formatHttpError(res: Response, fallbackLabel: string): Promise<string> {
+  let code = "";
+  let detail = "";
+  try {
+    const body = (await res.json()) as { code?: string; error?: string; message?: string };
+    code = body.code ?? "";
+    detail = body.error || body.message || "";
+  } catch {
+    detail = res.statusText || "";
+  }
+  const codePart = code ? ` (${code})` : "";
+  return `${fallbackLabel} failed [HTTP ${res.status}${codePart}]${detail ? `: ${detail}` : ""}`;
+}
+
 async function postOcrBatchWithRetry(
   pages: Array<{ pageNumber: number; mimeType: "image/jpeg" | "image/webp"; imageBase64: string }>,
   geminiApiKey: string,
@@ -163,59 +274,61 @@ async function postOcrBatchWithRetry(
       return json.pages;
     }
 
-    if (res.status === 429 && attempt < maxAttempts) {
+    const isRetryable =
+      res.status === 429 ||
+      res.status === 503 ||
+      res.status === 502 ||
+      res.status === 504 ||
+      res.status === 500;
+
+    if (isRetryable && attempt < maxAttempts) {
       const retryHeader = Number(res.headers.get("Retry-After"));
       const delayMs =
         Number.isFinite(retryHeader) && retryHeader > 0
           ? retryHeader * 1000
-          : Math.min(16_000, 1500 * Math.pow(2, attempt - 1));
+          : Math.min(20_000, 2500 * Math.pow(2, attempt - 1)) + Math.floor(Math.random() * 600);
       onProgress?.(
-        `Gemini rate limit hit (429). Retrying OCR batch in ${Math.round(delayMs / 1000)}s...`
+        `Reading scanned pages — HTTP ${res.status}, retrying in ${Math.round(delayMs / 1000)}s (attempt ${attempt + 1}/${maxAttempts})...`
       );
       await sleep(delayMs);
       continue;
     }
 
-    let message = `OCR failed (${res.status})`;
-    try {
-      const errJson = (await res.json()) as { error?: string };
-      if (errJson.error) message = errJson.error;
-    } catch {
-      // Keep fallback message
-    }
-    throw new Error(message);
+    throw new Error(await formatHttpError(res, `Scanning pages ${pages.map((p) => p.pageNumber).join(", ")}`));
   }
 
-  throw new Error("OCR batch failed after repeated rate-limit retries.");
+  throw new Error("Reading scanned pages failed after repeated rate-limit retries.");
 }
 
 /**
- * Slices a PDF locally in the browser, extracts digital text, auto-detects handwritten/scanned
- * pages (text < 250 chars AND image ops present), renders flagged pages to compressed JPEG
- * images, and calls POST /api/ocr sequentially in batches of <= MAX_OCR_BATCH_IMAGES (2).
+ * Slices a PDF locally in the browser, extracts digital text, logs each page's OCR decision,
+ * skips OCR on pages with real text even if they contain graphs/images, and transcribes
+ * only truly scanned pages in batches of <= MAX_OCR_BATCH_IMAGES (2).
+ * Reuses `existingPages` when resuming after a retry.
  */
 export async function sliceAndExtractPdfPages(
   options: SlicePdfOptions
 ): Promise<{ pages: SlicedPdfPage[]; ocrPageCount: number; totalChars: number }> {
-  const { file, startPage, endPage, forceOcr, geminiApiKey, onProgress } = options;
+  const { file, startPage, endPage, forceOcr, geminiApiKey, existingPages, onProgress } = options;
 
-  const maxPages = options.limits?.maxPagesPerSlice ?? UPLOAD_LIMITS.BYOK_MAX_PAGES_PER_SLICE;
-  const maxChars = options.limits?.maxCharsPerSlice ?? UPLOAD_LIMITS.BYOK_MAX_CHARS_PER_SLICE;
+  const maxTotalPages = options.limits?.maxPagesPerSlice ?? UPLOAD_LIMITS.MAX_TOTAL_PAGES_PER_RUN;
   const maxOcrPages =
     options.limits?.maxOcrPagesPerSlice ?? UPLOAD_LIMITS.BYOK_MAX_OCR_PAGES_PER_SLICE;
   const batchSize = options.limits?.maxOcrBatchImages ?? UPLOAD_LIMITS.MAX_OCR_BATCH_IMAGES;
   const maxImageKb = options.limits?.maxOcrImageKb ?? UPLOAD_LIMITS.MAX_OCR_IMAGE_KB;
-  const minTextChars =
+  const minChars =
     options.limits?.ocrAutoDetectMinChars ?? UPLOAD_LIMITS.OCR_AUTO_DETECT_MIN_CHARS;
+  const minWords =
+    options.limits?.ocrAutoDetectMinWords ?? UPLOAD_LIMITS.OCR_AUTO_DETECT_MIN_WORDS;
 
   if (endPage < startPage) {
     throw new Error("End page must be greater than or equal to start page.");
   }
 
   const pageCount = endPage - startPage + 1;
-  if (pageCount > maxPages) {
+  if (pageCount > maxTotalPages) {
     throw new Error(
-      `Selected slice has ${pageCount} pages, exceeding the ${maxPages}-page limit. Slice your PDF chapter by chapter.`
+      `Selected range (${pageCount} pages) exceeds the ${maxTotalPages}-page safety limit per run. Split it into smaller ranges.`
     );
   }
 
@@ -231,13 +344,21 @@ export async function sliceAndExtractPdfPages(
     const safeEnd = Math.min(endPage, doc.numPages);
     const pageTexts = new Map<number, string>();
     const ocrQueue: number[] = [];
+    let reusedOcrCount = 0;
 
-    // Pass 1: Extract digital text and auto-detect handwritten/scanned pages
+    // Pass 1: Extract digital text and log every page's OCR decision
     for (let p = startPage; p <= safeEnd; p++) {
+      const cached = existingPages?.get(p);
+      if (cached) {
+        pageTexts.set(p, cached.text);
+        if (cached.usedOcr) reusedOcrCount += 1;
+        continue;
+      }
+
       const idx = p - startPage + 1;
       onProgress?.(
         `Reading page ${p} (${idx}/${safeEnd - startPage + 1})...`,
-        Math.round(5 + (idx / pageCount) * 30)
+        Math.round(5 + (idx / pageCount) * 28)
       );
 
       const page = await doc.getPage(p);
@@ -248,15 +369,32 @@ export async function sliceAndExtractPdfPages(
         .replace(/\s+/g, " ")
         .trim();
 
-      if (forceOcr) {
-        ocrQueue.push(p);
-      } else if (extractedText.length < minTextChars) {
+      let hasImages = false;
+      if (forceOcr || extractedText.length < minChars || (extractedText.match(/[A-Za-z0-9]{2,}/g) ?? []).length < minWords) {
         const ops = await page.getOperatorList();
-        if (pageHasImageOps(ops.fnArray, pdfjs.OPS)) {
-          ocrQueue.push(p);
-        } else {
-          pageTexts.set(p, extractedText);
-        }
+        hasImages = pageHasImageOps(ops.fnArray, pdfjs.OPS);
+      }
+
+      const decision = classifyPageForOcr({
+        pageNumber: p,
+        extractedText,
+        hasImages,
+        forceOcr,
+        minChars,
+        minWords,
+      });
+
+      console.info("[pdf-ocr-check]", {
+        page: p,
+        charCount: decision.charCount,
+        wordCount: decision.wordCount,
+        hasImages,
+        sentToOcr: decision.sendToOcr,
+        reason: decision.reason,
+      });
+
+      if (decision.sendToOcr) {
+        ocrQueue.push(p);
       } else {
         pageTexts.set(p, extractedText);
       }
@@ -264,11 +402,11 @@ export async function sliceAndExtractPdfPages(
 
     if (ocrQueue.length > maxOcrPages) {
       throw new Error(
-        `This slice has ${ocrQueue.length} scanned/handwritten pages needing OCR, exceeding the ${maxOcrPages}-page OCR limit per slice. Select a smaller page range.`
+        `This range has ${ocrQueue.length} scanned pages needing OCR (limit is ${maxOcrPages} per run). Select a smaller page range.`
       );
     }
 
-    // Pass 2: Render flagged pages & OCR sequentially in batches of <= MAX_OCR_BATCH_IMAGES (2)
+    // Pass 2: Render & transcribe ONLY truly scanned pages in sequential batches of <= 2
     const ocrResults = new Map<number, string>();
     if (ocrQueue.length > 0) {
       for (let i = 0; i < ocrQueue.length; i += batchSize) {
@@ -281,8 +419,8 @@ export async function sliceAndExtractPdfPages(
 
         for (const p of batchPageNums) {
           onProgress?.(
-            `Rendering scanned page ${p} for OCR...`,
-            Math.round(35 + (i / ocrQueue.length) * 35)
+            `Reading scanned pages (${p})...`,
+            Math.round(33 + (i / ocrQueue.length) * 30)
           );
           const page = await doc.getPage(p);
           const rendered = await renderPageToCompressedBase64(page, maxImageKb);
@@ -290,18 +428,27 @@ export async function sliceAndExtractPdfPages(
         }
 
         onProgress?.(
-          `Transcribing handwritten pages ${batchPageNums.join(", ")} (${Math.min(
+          `Reading scanned pages ${batchPageNums.join(", ")} (${Math.min(
             i + batchSize,
             ocrQueue.length
           )}/${ocrQueue.length})...`,
-          Math.round(35 + ((i + batchSize) / ocrQueue.length) * 45)
+          Math.round(33 + ((i + batchSize) / ocrQueue.length) * 40)
         );
 
         const transcribed = await postOcrBatchWithRetry(batchImages, geminiApiKey, (msg) =>
-          onProgress?.(msg, Math.round(35 + (i / ocrQueue.length) * 45))
+          onProgress?.(msg, Math.round(33 + (i / ocrQueue.length) * 40))
         );
         for (const item of transcribed) {
           ocrResults.set(item.pageNumber, item.text);
+          // Populate cache incrementally so retry resumes cleanly without re-OCR'ing completed batches
+          if (existingPages) {
+            existingPages.set(item.pageNumber, {
+              pageNumber: item.pageNumber,
+              text: item.text,
+              usedOcr: true,
+              charCount: item.text.length,
+            });
+          }
         }
       }
     }
@@ -310,27 +457,20 @@ export async function sliceAndExtractPdfPages(
     let totalChars = 0;
 
     for (let p = startPage; p <= safeEnd; p++) {
-      const usedOcr = ocrResults.has(p);
-      const text = (usedOcr ? ocrResults.get(p) : pageTexts.get(p)) ?? "";
-      totalChars += text.length;
-      pages.push({
-        pageNumber: p,
-        text,
-        usedOcr,
-        charCount: text.length,
-      });
+      const cached = existingPages?.get(p);
+      const usedOcr = ocrResults.has(p) || cached?.usedOcr === true;
+      const text = (ocrResults.has(p) ? ocrResults.get(p) : pageTexts.get(p)) ?? "";
+      const charCount = text.length;
+      totalChars += charCount;
+      const entry: SlicedPdfPage = { pageNumber: p, text, usedOcr, charCount };
+      if (existingPages) existingPages.set(p, entry);
+      pages.push(entry);
     }
 
-    if (totalChars > maxChars) {
-      throw new Error(
-        `Extracted slice contains ${totalChars.toLocaleString()} characters, exceeding the ${maxChars.toLocaleString()} character limit. Choose fewer pages.`
-      );
-    }
-
-    onProgress?.("PDF slice ready for concept extraction.", 85);
+    onProgress?.("PDF pages ready for concept extraction.", 75);
     return {
       pages,
-      ocrPageCount: ocrQueue.length,
+      ocrPageCount: ocrQueue.length + reusedOcrCount,
       totalChars,
     };
   } finally {

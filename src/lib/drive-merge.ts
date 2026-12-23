@@ -19,13 +19,14 @@ function compareIsoTimestamps(a: string, b: string): number {
  * Tie-breaks deterministically so concurrent updates converge cleanly.
  */
 function pickNewerConceptEntry(
-  a: ConceptProgressEntry,
-  b: ConceptProgressEntry
+  remote: ConceptProgressEntry,
+  local: ConceptProgressEntry
 ): ConceptProgressEntry {
-  const cmp = compareIsoTimestamps(a.updatedAt, b.updatedAt);
-  if (cmp > 0) return a;
-  if (cmp < 0) return b;
-  return a.understood === b.understood ? a : a.understood ? a : b;
+  const cmp = compareIsoTimestamps(local.updatedAt, remote.updatedAt);
+  if (cmp > 0) return local;
+  if (cmp < 0) return remote;
+  // On exact timestamp tie, prefer the latest local action on this device rather than biasing true
+  return local;
 }
 
 export function getUnderstoodNodeIds(progress: DriveProgressFile): string[] {

@@ -9,6 +9,7 @@ import { GeminiKeyModal, ReconnectDriveBanner } from "@/components/drive/DriveGa
 import { saveReturnRoute } from "@/lib/drive/auth";
 import { getAncestorIds } from "@/lib/graph";
 import { getUnderstoodCount, getUnderstoodNodeIds } from "@/lib/drive-merge";
+import { createProgressQueue } from "@/lib/progress-queue";
 import { useDrive } from "@/lib/drive/context";
 import {
   loadGraphBundle,
@@ -83,7 +84,8 @@ function AtlasByIdInner() {
   const [progressFile, setProgressFile] = useState<DriveProgressFile | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
 
-  const debounceRef = useRef<number | null>(null);
+  const progressQueueRef = useRef<ReturnType<typeof createProgressQueue> | null>(null);
+  const progressGraphIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (hydrating) return;
@@ -168,9 +170,9 @@ function AtlasByIdInner() {
 
   useEffect(() => {
     return () => {
-      if (debounceRef.current !== null) {
-        window.clearTimeout(debounceRef.current);
-      }
+      progressQueueRef.current?.dispose();
+      progressQueueRef.current = null;
+      progressGraphIdRef.current = null;
     };
   }, []);
 
@@ -192,70 +194,76 @@ function AtlasByIdInner() {
     };
   }, [explanationsFile, graphFile]);
 
-  const flushProgressToDrive = useCallback(
-    async (nextProgress: DriveProgressFile) => {
-      const currentEntry = entryRef.current;
-      const currentIndex = driveIndexRef.current;
-      if (!currentEntry || !currentIndex) return;
-      setSyncStatus("syncing");
-      try {
-        await runWithDriveErrorHandling(async () => {
-          const merged = await saveProgressMerged(currentEntry.progressFileId, nextProgress);
-          setProgressFile(merged);
+  // Initialize single-flight progress queue once per loaded graph (never resets on toggles!)
+  useEffect(() => {
+    if (!progressFile || !graphFile) return;
+    if (progressGraphIdRef.current === graphFile.id && progressQueueRef.current) {
+      return;
+    }
 
-          const nextCount = getUnderstoodCount(merged);
-          if (nextCount !== currentEntry.understoodCount) {
+    progressQueueRef.current?.dispose();
+    progressGraphIdRef.current = graphFile.id;
+
+    progressQueueRef.current = createProgressQueue({
+      initialProgress: progressFile,
+      debounceMs: 600,
+      onStateChange: (next) => {
+        setProgressFile(next);
+      },
+      saveToDrive: async (snapshot) => {
+        const currentEntry = entryRef.current;
+        if (!currentEntry) return snapshot;
+        setSyncStatus("syncing");
+        let saved: DriveProgressFile = snapshot;
+        await runWithDriveErrorHandling(async () => {
+          saved = await saveProgressMerged(currentEntry.progressFileId, snapshot);
+
+          const latestIndex = driveIndexRef.current;
+          const latestEntry = latestIndex
+            ? findMatchingEntry(latestIndex.graphs, currentEntry.id)
+            : undefined;
+          const nextCount = getUnderstoodCount(saved);
+          if (latestIndex && latestEntry && nextCount !== latestEntry.understoodCount) {
+            const nowIso = new Date().toISOString();
             await saveIndexUpdate({
-              ...currentIndex,
-              updatedAt: new Date().toISOString(),
+              ...latestIndex,
+              updatedAt: nowIso,
               graphs: {
-                ...currentIndex.graphs,
-                [currentEntry.id]: {
-                  ...currentEntry,
+                ...latestIndex.graphs,
+                [latestEntry.id]: {
+                  ...latestEntry,
                   understoodCount: nextCount,
-                  updatedAt: new Date().toISOString(),
+                  updatedAt: nowIso,
                 },
               },
             });
           }
           markSyncedNow();
         });
-      } catch {
-        // Error banner handled by context; keep local state optimistic without unmounting canvas
-      }
-    },
-    [markSyncedNow, runWithDriveErrorHandling, saveIndexUpdate, setSyncStatus]
-  );
+        return saved;
+      },
+      logger:
+        process.env.NODE_ENV !== "production"
+          ? {
+              onToggle: (info) => console.debug("[progress-toggle]", info),
+              onSaveStart: (info) => console.debug("[progress-save:start]", info),
+              onSaveMerged: (info) =>
+                console.debug("[progress-save:merged]", {
+                  seq: info.seq,
+                  hadNewerLocalChanges: info.hadNewerLocalChanges,
+                  updatedAt: info.reconciled.updatedAt,
+                }),
+              onSaveError: (info) => console.debug("[progress-save:error]", info),
+            }
+          : undefined,
+    });
+  }, [graphFile, markSyncedNow, progressFile, runWithDriveErrorHandling, saveIndexUpdate, setSyncStatus]);
 
-  const handleToggleUnderstood = useCallback(
-    (nodeId: string) => {
-      if (!progressFile) return;
-      const now = new Date().toISOString();
-      const currentlyUnderstood = progressFile.concepts[nodeId]?.understood === true;
-
-      const nextProgress: DriveProgressFile = {
-        ...progressFile,
-        updatedAt: now,
-        concepts: {
-          ...progressFile.concepts,
-          [nodeId]: {
-            understood: !currentlyUnderstood,
-            updatedAt: now,
-          },
-        },
-      };
-
-      setProgressFile(nextProgress);
-
-      if (debounceRef.current !== null) {
-        window.clearTimeout(debounceRef.current);
-      }
-      debounceRef.current = window.setTimeout(() => {
-        void flushProgressToDrive(nextProgress);
-      }, 800);
-    },
-    [flushProgressToDrive, progressFile]
-  );
+  const handleToggleUnderstood = useCallback((nodeId: string) => {
+    const queue = progressQueueRef.current;
+    if (!queue) return;
+    queue.toggle(nodeId, "button-click");
+  }, []);
 
   const handleRequestExplain = useCallback(
     async (
@@ -383,10 +391,10 @@ function AtlasByIdInner() {
   if (hydrating) {
     return (
       <div
-        className="font-atlas-sans flex h-screen w-screen flex-col items-center justify-center gap-3"
-        style={{ backgroundColor: ATLAS_PALETTE.background, color: ATLAS_PALETTE.textMuted }}
+        className="font-sage flex h-screen w-screen flex-col items-center justify-center gap-3"
+        style={{ background: ATLAS_PALETTE.backdropGradient, color: ATLAS_PALETTE.textMuted }}
       >
-        <Loader2 className="h-6 w-6 animate-spin" style={{ color: ATLAS_PALETTE.gold }} />
+        <Loader2 className="h-6 w-6 animate-spin" style={{ color: ATLAS_PALETTE.text }} />
         <span className="text-sm">Restoring your Google Drive session...</span>
       </div>
     );
@@ -395,21 +403,21 @@ function AtlasByIdInner() {
   if (authStatus === "signed_out" || !driveIndex) {
     return (
       <div
-        className="flex h-screen w-screen flex-col items-center justify-center p-6 text-center"
-        style={{ backgroundColor: ATLAS_PALETTE.background, color: ATLAS_PALETTE.text }}
+        className="font-sage flex h-screen w-screen flex-col items-center justify-center p-6 text-center"
+        style={{ background: ATLAS_PALETTE.backdropGradient, color: ATLAS_PALETTE.text }}
       >
-        <h1 className="font-atlas-serif text-2xl font-semibold">Sign in required</h1>
-        <p className="font-atlas-sans mt-2 max-w-sm text-sm" style={{ color: ATLAS_PALETTE.textMuted }}>
+        <h1 className="text-2xl font-semibold">Sign in required</h1>
+        <p className="mt-2 max-w-sm text-sm" style={{ color: ATLAS_PALETTE.textMuted }}>
           Sign in with Google to open graphs saved in your Drive folder.
         </p>
         <Link
           href="/"
           onClick={() => saveReturnRoute(`/atlas/${encodeURIComponent(graphId)}`)}
-          className="font-atlas-sans mt-5 rounded-md border px-4 py-2 text-sm font-semibold"
+          className="mt-5 rounded-md border px-4 py-2 text-sm font-semibold"
           style={{
-            backgroundColor: ATLAS_PALETTE.gold,
-            borderColor: ATLAS_PALETTE.gold,
-            color: "#070B16",
+            backgroundColor: ATLAS_PALETTE.lime,
+            borderColor: ATLAS_PALETTE.text,
+            color: ATLAS_PALETTE.text,
           }}
         >
           Go to Sign In
@@ -421,10 +429,10 @@ function AtlasByIdInner() {
   if (loading) {
     return (
       <div
-        className="font-atlas-sans flex h-screen w-screen flex-col items-center justify-center gap-3"
-        style={{ backgroundColor: ATLAS_PALETTE.background, color: ATLAS_PALETTE.textMuted }}
+        className="font-sage flex h-screen w-screen flex-col items-center justify-center gap-3"
+        style={{ background: ATLAS_PALETTE.backdropGradient, color: ATLAS_PALETTE.textMuted }}
       >
-        <Loader2 className="h-6 w-6 animate-spin" style={{ color: ATLAS_PALETTE.gold }} />
+        <Loader2 className="h-6 w-6 animate-spin" style={{ color: ATLAS_PALETTE.text }} />
         <span className="text-sm">Loading graph from your Google Drive...</span>
       </div>
     );
@@ -433,22 +441,22 @@ function AtlasByIdInner() {
   if (notFound) {
     return (
       <div
-        className="flex h-screen w-screen flex-col items-center justify-center p-6 text-center"
-        style={{ backgroundColor: ATLAS_PALETTE.background, color: ATLAS_PALETTE.text }}
+        className="font-sage flex h-screen w-screen flex-col items-center justify-center p-6 text-center"
+        style={{ background: ATLAS_PALETTE.backdropGradient, color: ATLAS_PALETTE.text }}
       >
-        <h1 className="font-atlas-serif text-2xl font-semibold">Graph not found</h1>
-        <p className="font-atlas-sans mt-2 max-w-sm text-sm" style={{ color: ATLAS_PALETTE.textMuted }}>
+        <h1 className="text-2xl font-semibold">Graph not found</h1>
+        <p className="mt-2 max-w-sm text-sm" style={{ color: ATLAS_PALETTE.textMuted }}>
           Could not locate graph <code>{graphId}</code> in your active Drive folder&apos;s manifest.
         </p>
         <div className="mt-5 flex items-center gap-3">
           <button
             type="button"
             onClick={handleRetryLoad}
-            className="font-atlas-sans inline-flex items-center gap-1.5 rounded-md border px-4 py-2 text-sm font-semibold"
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-4 py-2 text-sm font-semibold"
             style={{
-              backgroundColor: ATLAS_PALETTE.goldBg,
-              borderColor: ATLAS_PALETTE.goldBorder,
-              color: ATLAS_PALETTE.gold,
+              backgroundColor: ATLAS_PALETTE.limeBg,
+              borderColor: ATLAS_PALETTE.limeBorder,
+              color: ATLAS_PALETTE.limeText,
             }}
           >
             <RefreshCw className="h-4 w-4" />
@@ -456,9 +464,9 @@ function AtlasByIdInner() {
           </button>
           <Link
             href="/dashboard"
-            className="font-atlas-sans rounded-md border px-4 py-2 text-sm font-medium"
+            className="rounded-md border px-4 py-2 text-sm font-medium"
             style={{
-              backgroundColor: ATLAS_PALETTE.panelSurface,
+              backgroundColor: ATLAS_PALETTE.panelBgSolid,
               borderColor: ATLAS_PALETTE.panelBorder,
               color: ATLAS_PALETTE.text,
             }}
@@ -473,25 +481,25 @@ function AtlasByIdInner() {
   if (loadError || !viewerDoc) {
     return (
       <div
-        className="flex h-screen w-screen flex-col"
-        style={{ backgroundColor: ATLAS_PALETTE.background, color: ATLAS_PALETTE.text }}
+        className="font-sage flex h-screen w-screen flex-col"
+        style={{ background: ATLAS_PALETTE.backdropGradient, color: ATLAS_PALETTE.text }}
       >
-        <ReconnectDriveBanner />
+        <ReconnectDriveBanner theme="sage" />
         <div className="flex flex-1 flex-col items-center justify-center p-6 text-center">
-          <AlertTriangle className="mb-3 h-8 w-8" style={{ color: ATLAS_PALETTE.coral }} />
-          <h1 className="font-atlas-serif text-xl font-semibold">Could not open graph</h1>
-          <p className="font-atlas-sans mt-2 max-w-md text-sm" style={{ color: ATLAS_PALETTE.textMuted }}>
+          <AlertTriangle className="mb-3 h-8 w-8" style={{ color: ATLAS_PALETTE.coralDark }} />
+          <h1 className="text-xl font-semibold">Could not open graph</h1>
+          <p className="mt-2 max-w-md text-sm" style={{ color: ATLAS_PALETTE.textMuted }}>
             {loadError || "The graph file in Drive could not be loaded or validated."}
           </p>
           <div className="mt-5 flex items-center gap-3">
             <button
               type="button"
               onClick={handleRetryLoad}
-              className="font-atlas-sans inline-flex items-center gap-1.5 rounded-md border px-4 py-2 text-sm font-semibold"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-4 py-2 text-sm font-semibold"
               style={{
-                backgroundColor: ATLAS_PALETTE.goldBg,
-                borderColor: ATLAS_PALETTE.goldBorder,
-                color: ATLAS_PALETTE.gold,
+                backgroundColor: ATLAS_PALETTE.limeBg,
+                borderColor: ATLAS_PALETTE.limeBorder,
+                color: ATLAS_PALETTE.limeText,
               }}
             >
               <RefreshCw className="h-4 w-4" />
@@ -499,9 +507,9 @@ function AtlasByIdInner() {
             </button>
             <Link
               href="/dashboard"
-              className="font-atlas-sans rounded-md border px-4 py-2 text-sm font-medium"
+              className="rounded-md border px-4 py-2 text-sm font-medium"
               style={{
-                backgroundColor: ATLAS_PALETTE.panelSurface,
+                backgroundColor: ATLAS_PALETTE.panelBgSolid,
                 borderColor: ATLAS_PALETTE.panelBorder,
                 color: ATLAS_PALETTE.text,
               }}
@@ -518,11 +526,11 @@ function AtlasByIdInner() {
     <>
       {warnings.length > 0 && (
         <div
-          className="font-atlas-sans fixed bottom-4 right-4 z-40 max-w-sm rounded border px-3 py-2 text-xs shadow-lg"
+          className="font-sage fixed bottom-4 right-4 z-40 max-w-sm rounded-lg border px-3 py-2 text-xs shadow-sm"
           style={{
-            backgroundColor: "#261816",
+            backgroundColor: ATLAS_PALETTE.panelBgSolid,
             borderColor: ATLAS_PALETTE.coralBorder,
-            color: ATLAS_PALETTE.text,
+            color: ATLAS_PALETTE.coralDark,
           }}
         >
           {warnings.map((w, i) => (
@@ -545,7 +553,7 @@ function AtlasByIdInner() {
         onOpenKeyModal={openKeyModal}
         onRequestExplain={handleRequestExplain}
       />
-      <GeminiKeyModal />
+      <GeminiKeyModal theme="sage" />
     </>
   );
 }
@@ -556,9 +564,9 @@ export default function AtlasByIdPage() {
       fallback={
         <div
           className="flex h-screen w-screen items-center justify-center"
-          style={{ backgroundColor: ATLAS_PALETTE.background }}
+          style={{ background: ATLAS_PALETTE.backdropGradient }}
         >
-          <Loader2 className="h-6 w-6 animate-spin" style={{ color: ATLAS_PALETTE.gold }} />
+          <Loader2 className="h-6 w-6 animate-spin" style={{ color: ATLAS_PALETTE.text }} />
         </div>
       }
     >

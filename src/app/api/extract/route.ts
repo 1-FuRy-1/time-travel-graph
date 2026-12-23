@@ -124,7 +124,8 @@ export async function POST(req: NextRequest) {
     if (canonicalResult) {
       cached = true;
     } else {
-      const rawGraph = await extractConceptGraph(chunks, userApiKey);
+      const chunkLabel = pageRange ? `p.${pageRange.startPage}-${pageRange.endPage}` : "unknown";
+      const rawGraph = await extractConceptGraph(chunks, userApiKey, chunkLabel);
       const graph = buildValidDAG(rawGraph.nodes, rawGraph.edges);
       canonicalResult = { graph, chunks };
       await saveCachedExtraction(cacheKey, canonicalResult);
@@ -152,14 +153,29 @@ export async function POST(req: NextRequest) {
     }
     if (error instanceof GeminiApiError) {
       return NextResponse.json(
-        { error: error.message, retryable: error.retryable },
+        {
+          code: `GEMINI_${error.status}`,
+          error: error.message,
+          retryable: error.retryable,
+        },
         { status: error.status }
       );
     }
-    console.error("[api/extract] Unexpected error:", error);
+    const detail = error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300);
+    const code =
+      error instanceof SyntaxError
+        ? "INVALID_LLM_JSON"
+        : error?.constructor?.name === "ZodError"
+          ? "LLM_SCHEMA_MISMATCH"
+          : "EXTRACT_ERROR";
+    console.error(`[api/extract] ${code}:`, error);
     return NextResponse.json(
-      { error: "Failed to extract concept graph. Please retry.", retryable: true },
-      { status: 500 }
+      {
+        code,
+        error: `Extraction error (${code}): ${detail}`,
+        retryable: code === "INVALID_LLM_JSON" || code === "LLM_SCHEMA_MISMATCH",
+      },
+      { status: code === "EXTRACT_ERROR" ? 500 : 502 }
     );
   }
 }

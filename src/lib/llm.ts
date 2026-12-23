@@ -124,20 +124,28 @@ function isTransientStatus(status: number): boolean {
   return status === 408 || status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
 }
 
-function isNonRetryableAuthOrInputError(parsed: ParsedGeminiError): boolean {
-  if (parsed.status === 400 || parsed.status === 401 || parsed.status === 403) return true;
-  if (/API_KEY_INVALID|API key not valid|PERMISSION_DENIED|UNAUTHENTICATED/i.test(parsed.message)) {
-    return true;
-  }
-  return false;
+function isSizeRelatedError(message: string): boolean {
+  return /token|too large|too long|context length|max.*input|payload.*size|exceeds.*limit|input.*length|request size/i.test(
+    message
+  );
+}
+
+function isAuthError(parsed: ParsedGeminiError): boolean {
+  if (parsed.status === 401 || parsed.status === 403) return true;
+  return /API_KEY_INVALID|API key not valid|PERMISSION_DENIED|UNAUTHENTICATED/i.test(
+    parsed.message
+  );
 }
 
 function toFriendlyErrorMessage(parsed: ParsedGeminiError): string {
-  if (isNonRetryableAuthOrInputError(parsed)) {
-    if (parsed.status === 401 || parsed.status === 403 || /API key/i.test(parsed.message)) {
-      return "Your Gemini API key appears invalid or lacks permission. Please verify it in Google AI Studio.";
+  if (isAuthError(parsed)) {
+    return "Your Gemini API key appears invalid or lacks permission. Please verify it in Google AI Studio.";
+  }
+  if (parsed.status === 400) {
+    if (isSizeRelatedError(parsed.message)) {
+      return "This selection is too large for Gemini to process. Please try a shorter page range.";
     }
-    return "The request could not be processed by Gemini. Please try again with a shorter selection.";
+    return "Something went wrong. Resume to continue.";
   }
   if (parsed.status === 503) {
     return "Gemini is experiencing high demand right now across our fallback models. Please try again in a few seconds.";
@@ -151,7 +159,7 @@ function toFriendlyErrorMessage(parsed: ParsedGeminiError): string {
   if (parsed.status === 404) {
     return "The configured Gemini model is temporarily unavailable. Please try again shortly.";
   }
-  return "Gemini encountered a temporary error. Please retry.";
+  return "Something went wrong. Resume to continue.";
 }
 
 async function sleepWithJitter(attempt: number): Promise<void> {
@@ -161,14 +169,22 @@ async function sleepWithJitter(attempt: number): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, baseMs + jitterMs));
 }
 
+export interface GeminiCallContext {
+  step: "ocr" | "extract" | "merge" | "explain";
+  chunk?: string;
+}
+
 async function generateContentWithFallback(params: {
   ai: GoogleGenAI;
   apiKey: string;
   contents: Parameters<GoogleGenAI["models"]["generateContent"]>[0]["contents"];
   config: NonNullable<Parameters<GoogleGenAI["models"]["generateContent"]>[0]["config"]>;
   models?: readonly string[];
+  context?: GeminiCallContext;
 }): Promise<string> {
   const models = params.models ?? GEMINI_MODEL_CHAIN;
+  const stepLabel = params.context?.step ?? "unknown";
+  const chunkLabel = params.context?.chunk ?? "n/a";
   let lastParsed: ParsedGeminiError = {
     status: 500,
     code: "UNKNOWN",
@@ -190,13 +206,23 @@ async function generateContentWithFallback(params: {
         const parsed = parseGeminiSdkError(err, params.apiKey);
         lastParsed = parsed;
 
+        // Log full Gemini error metadata (status, code, message, step, chunk) — never API keys or doc text
         console.error(
-          `[gemini] model=${model} attempt=${attempt}/${GEMINI_MAX_RETRIES_PER_MODEL} status=${parsed.status} code=${parsed.code}: ${parsed.message}`
+          `[gemini] step=${stepLabel} chunk=${chunkLabel} model=${model} attempt=${attempt}/${GEMINI_MAX_RETRIES_PER_MODEL} status=${parsed.status} code=${parsed.code}: ${parsed.message}`
         );
 
-        // Fail immediately on invalid API keys or bad requests — no retry, no fallback
-        if (isNonRetryableAuthOrInputError(parsed)) {
+        // Fail immediately on invalid API keys or permission errors — no retry, no fallback
+        if (isAuthError(parsed)) {
           throw new GeminiApiError(parsed.status, toFriendlyErrorMessage(parsed), false);
+        }
+
+        // For non-size HTTP 400 errors, retry ONCE automatically on the same model before surfacing an error
+        if (parsed.status === 400) {
+          if (!isSizeRelatedError(parsed.message) && attempt === 1) {
+            await sleepWithJitter(1);
+            continue;
+          }
+          throw new GeminiApiError(400, toFriendlyErrorMessage(parsed), !isSizeRelatedError(parsed.message));
         }
 
         // Fall back immediately to next model if this model ID is unavailable (404)
@@ -272,7 +298,7 @@ export async function verifyGeminiApiKey(
       const parsed = parseGeminiSdkError(error, trimmed);
       lastParsed = parsed;
 
-      if (isNonRetryableAuthOrInputError(parsed)) {
+      if (isAuthError(parsed) || parsed.status === 400) {
         return { valid: false, error: toFriendlyErrorMessage(parsed) };
       }
       if (parsed.status === 404 || parsed.status === 503) {
@@ -325,6 +351,7 @@ export async function transcribeHandwrittenPages(
     ai,
     apiKey,
     contents,
+    context: { step: "ocr", chunk: `p.${pages.map((p) => p.pageNumber).join(",")}` },
     config: {
       responseMimeType: "application/json",
       thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
@@ -337,7 +364,8 @@ export async function transcribeHandwrittenPages(
 
 export async function extractConceptGraph(
   chunks: DocumentChunk[],
-  apiKey: string
+  apiKey: string,
+  chunkLabel?: string
 ): Promise<RawLLMGraph> {
   const ai = getClient(apiKey);
 
@@ -365,6 +393,7 @@ export async function extractConceptGraph(
     ai,
     apiKey,
     contents: prompt,
+    context: { step: "extract", chunk: chunkLabel },
     config: {
       responseMimeType: "application/json",
       thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
@@ -385,7 +414,8 @@ function prefixIfNeeded(id: string, prefix: string): string {
 export async function generateMergePlan(
   graphs: MergeGraphInput[],
   mode: "attach" | "combine",
-  apiKey: string
+  apiKey: string,
+  chunkLabel?: string
 ): Promise<MergePlan> {
   const ai = getClient(apiKey);
 
@@ -429,6 +459,7 @@ export async function generateMergePlan(
     ai,
     apiKey,
     contents: prompt,
+    context: { step: "merge", chunk: chunkLabel ?? `${mode}:${graphs.length}_graphs` },
     config: {
       responseMimeType: "application/json",
       thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
@@ -536,6 +567,7 @@ export async function generateConstrainedExplanation(params: {
     apiKey,
     contents: prompt,
     models: GEMINI_EXPLAIN_MODEL_CHAIN,
+    context: { step: "explain", chunk: targetNode.label.slice(0, 60) },
     config: {
       responseMimeType: "application/json",
       maxOutputTokens: GEMINI_EXPLAIN_MAX_OUTPUT_TOKENS,

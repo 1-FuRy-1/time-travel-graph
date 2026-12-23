@@ -13,24 +13,37 @@ import {
   RefreshCw,
   X,
 } from "lucide-react";
+import { BracketButton } from "@/components/ui/BracketButton";
+import { ModalPortal } from "@/components/ui/ModalPortal";
 import { useDrive } from "@/lib/drive/context";
 import { ATLAS_PALETTE } from "@/styles/atlas-tokens";
+import { SAGE_PALETTE } from "@/styles/sage-tokens";
 
-export function ReconnectDriveBanner() {
+export function ReconnectDriveBanner({ theme = "dark" }: { theme?: "dark" | "sage" } = {}) {
   const { authStatus, driveError, reconnectDrive, busy, recoverCorruptIndex, pickFolderAndInit, createFolderAndInit, clearError } = useDrive();
+  const isSage = theme === "sage";
+
+  const bannerStyle = isSage
+    ? {
+        backgroundColor: "rgba(255, 245, 242, 0.9)",
+        borderColor: "rgba(181, 69, 52, 0.25)",
+        color: SAGE_PALETTE.ink,
+      }
+    : {
+        backgroundColor: "#261816",
+        borderColor: ATLAS_PALETTE.coralBorder,
+        color: ATLAS_PALETTE.text,
+      };
+  const accentColor = isSage ? SAGE_PALETTE.error : ATLAS_PALETTE.coral;
 
   if (authStatus === "expired") {
     return (
       <div
-        className="font-atlas-sans flex flex-wrap items-center justify-between gap-3 border-b px-4 py-2.5 text-xs"
-        style={{
-          backgroundColor: "#261816",
-          borderColor: ATLAS_PALETTE.coralBorder,
-          color: ATLAS_PALETTE.text,
-        }}
+        className={`${isSage ? "font-sage" : "font-atlas-sans"} flex flex-wrap items-center justify-between gap-3 border-b px-4 py-2.5 text-xs`}
+        style={bannerStyle}
       >
         <div className="flex items-center gap-2">
-          <AlertTriangle className="h-4 w-4 shrink-0" style={{ color: ATLAS_PALETTE.coral }} />
+          <AlertTriangle className="h-4 w-4 shrink-0" style={{ color: accentColor }} />
           <span>
             Google Drive session expired. Your in-memory work is safe — reconnect to resume saving.
           </span>
@@ -41,9 +54,9 @@ export function ReconnectDriveBanner() {
           disabled={busy}
           className="inline-flex items-center gap-1.5 rounded border px-3 py-1 font-semibold transition-colors disabled:opacity-60"
           style={{
-            backgroundColor: ATLAS_PALETTE.coralBg,
-            borderColor: ATLAS_PALETTE.coral,
-            color: ATLAS_PALETTE.coral,
+            backgroundColor: isSage ? SAGE_PALETTE.errorSoft : ATLAS_PALETTE.coralBg,
+            borderColor: accentColor,
+            color: accentColor,
           }}
         >
           {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
@@ -61,15 +74,11 @@ export function ReconnectDriveBanner() {
 
   return (
     <div
-      className="font-atlas-sans flex flex-wrap items-center justify-between gap-3 border-b px-4 py-2.5 text-xs"
-      style={{
-        backgroundColor: "#261816",
-        borderColor: ATLAS_PALETTE.coralBorder,
-        color: ATLAS_PALETTE.text,
-      }}
+      className={`${isSage ? "font-sage" : "font-atlas-sans"} flex flex-wrap items-center justify-between gap-3 border-b px-4 py-2.5 text-xs`}
+      style={bannerStyle}
     >
       <div className="flex items-center gap-2">
-        <AlertTriangle className="h-4 w-4 shrink-0" style={{ color: ATLAS_PALETTE.coral }} />
+        <AlertTriangle className="h-4 w-4 shrink-0" style={{ color: accentColor }} />
         <span>{driveError.message}</span>
       </div>
       <div className="flex items-center gap-2">
@@ -80,11 +89,19 @@ export function ReconnectDriveBanner() {
               onClick={() => void pickFolderAndInit()}
               disabled={busy}
               className="rounded border px-2.5 py-1 font-medium"
-              style={{
-                backgroundColor: ATLAS_PALETTE.panelSurface,
-                borderColor: ATLAS_PALETTE.panelBorder,
-                color: ATLAS_PALETTE.text,
-              }}
+              style={
+                isSage
+                  ? {
+                      backgroundColor: "rgba(255,255,255,0.7)",
+                      borderColor: SAGE_PALETTE.hairlineStrong,
+                      color: SAGE_PALETTE.ink,
+                    }
+                  : {
+                      backgroundColor: ATLAS_PALETTE.panelSurface,
+                      borderColor: ATLAS_PALETTE.panelBorder,
+                      color: ATLAS_PALETTE.text,
+                    }
+              }
             >
               Pick folder
             </button>
@@ -93,11 +110,19 @@ export function ReconnectDriveBanner() {
               onClick={() => void createFolderAndInit()}
               disabled={busy}
               className="rounded border px-2.5 py-1 font-medium"
-              style={{
-                backgroundColor: ATLAS_PALETTE.goldBg,
-                borderColor: ATLAS_PALETTE.goldBorder,
-                color: ATLAS_PALETTE.gold,
-              }}
+              style={
+                isSage
+                  ? {
+                      backgroundColor: SAGE_PALETTE.lime,
+                      borderColor: SAGE_PALETTE.ink,
+                      color: SAGE_PALETTE.ink,
+                    }
+                  : {
+                      backgroundColor: ATLAS_PALETTE.goldBg,
+                      borderColor: ATLAS_PALETTE.goldBorder,
+                      color: ATLAS_PALETTE.gold,
+                    }
+              }
             >
               New Star Atlas folder
             </button>
@@ -109,11 +134,19 @@ export function ReconnectDriveBanner() {
             onClick={() => void recoverCorruptIndex()}
             disabled={busy}
             className="rounded border px-2.5 py-1 font-medium"
-            style={{
-              backgroundColor: ATLAS_PALETTE.goldBg,
-              borderColor: ATLAS_PALETTE.goldBorder,
-              color: ATLAS_PALETTE.gold,
-            }}
+            style={
+              isSage
+                ? {
+                    backgroundColor: SAGE_PALETTE.lime,
+                    borderColor: SAGE_PALETTE.ink,
+                    color: SAGE_PALETTE.ink,
+                  }
+                : {
+                    backgroundColor: ATLAS_PALETTE.goldBg,
+                    borderColor: ATLAS_PALETTE.goldBorder,
+                    color: ATLAS_PALETTE.gold,
+                  }
+            }
           >
             Rebuild index.json
           </button>
@@ -299,9 +332,10 @@ export function FolderSetupCard({ onComplete }: FolderSetupCardProps) {
 interface FolderOptionsModalProps {
   open: boolean;
   onClose: () => void;
+  theme?: "dark" | "sage";
 }
 
-export function FolderOptionsModal({ open, onClose }: FolderOptionsModalProps) {
+export function FolderOptionsModal({ open, onClose, theme = "dark" }: FolderOptionsModalProps) {
   const {
     folderName,
     folderBusy,
@@ -315,6 +349,7 @@ export function FolderOptionsModal({ open, onClose }: FolderOptionsModalProps) {
   if (!open) return null;
 
   const isWorking = folderBusy !== null;
+  const isSage = theme === "sage";
 
   const handlePickExisting = async () => {
     setError(null);
@@ -339,64 +374,94 @@ export function FolderOptionsModal({ open, onClose }: FolderOptionsModalProps) {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+    <ModalPortal
+      onClose={onClose}
+      preventClose={isWorking}
+      scrimColor={isSage ? "rgba(20, 24, 18, 0.48)" : "rgba(0, 0, 0, 0.78)"}
+    >
       <div
-        className="relative w-full max-w-md rounded-xl border p-6 shadow-2xl"
-        style={{
-          backgroundColor: ATLAS_PALETTE.panelBg,
-          borderColor: ATLAS_PALETTE.panelBorder,
-          color: ATLAS_PALETTE.text,
-        }}
+        className={`relative w-full max-w-md rounded-2xl border p-7 shadow-2xl ${isSage ? "font-sage" : ""}`}
+        style={
+          isSage
+            ? {
+                backgroundColor: "#F6FAF3",
+                borderColor: SAGE_PALETTE.hairlineStrong,
+                color: SAGE_PALETTE.ink,
+              }
+            : {
+                backgroundColor: ATLAS_PALETTE.panelBg,
+                borderColor: ATLAS_PALETTE.panelBorder,
+                color: ATLAS_PALETTE.text,
+              }
+        }
       >
         <button
           type="button"
           onClick={onClose}
           disabled={isWorking}
-          className="absolute top-4 right-4 rounded p-1 opacity-70 hover:opacity-100 disabled:opacity-30"
-          style={{ color: ATLAS_PALETTE.textMuted }}
+          className="absolute top-5 right-5 rounded p-1 opacity-60 hover:opacity-100 disabled:opacity-30"
+          style={{ color: isSage ? SAGE_PALETTE.ink : ATLAS_PALETTE.textMuted }}
           aria-label="Close modal"
         >
           <X className="h-4 w-4" />
         </button>
 
-        <h2 className="font-atlas-serif text-xl font-semibold">Google Drive Folder Options</h2>
-        <p className="font-atlas-sans mt-1 text-xs" style={{ color: ATLAS_PALETTE.textMuted }}>
-          Active folder: <strong style={{ color: ATLAS_PALETTE.gold }}>{folderName || "Star Atlas"}</strong>
+        <h2 className={`${isSage ? "font-sage tracking-tight" : "font-atlas-serif"} text-xl font-semibold`}>
+          Google Drive Folder
+        </h2>
+        <p className="mt-1 text-xs" style={{ color: isSage ? SAGE_PALETTE.inkMuted : ATLAS_PALETTE.textMuted }}>
+          Active folder:{" "}
+          <strong style={{ color: isSage ? SAGE_PALETTE.ink : ATLAS_PALETTE.gold }}>
+            {folderName || "Star Atlas"}
+          </strong>
         </p>
 
-        <div className="font-atlas-sans mt-5 space-y-4 text-sm">
-          <button
-            type="button"
-            onClick={() => void handlePickExisting()}
-            disabled={isWorking || !envConfig.pickerApiKey || !envConfig.appId}
-            className="flex w-full items-center justify-between rounded-lg border px-4 py-3 text-left transition-colors disabled:opacity-50"
-            style={{
-              backgroundColor: ATLAS_PALETTE.panelSurface,
-              borderColor: ATLAS_PALETTE.panelBorder,
-              color: ATLAS_PALETTE.text,
-            }}
-          >
-            <span className="flex items-center gap-2.5">
-              <FolderSearch className="h-4 w-4" style={{ color: ATLAS_PALETTE.gold }} />
-              <span className="font-semibold">Pick Existing Folder</span>
-            </span>
-            {folderBusy === "pick" && <Loader2 className="h-4 w-4 animate-spin" />}
-          </button>
+        <div className="mt-6 space-y-5 text-sm">
+          {isSage ? (
+            <BracketButton
+              variant="secondary"
+              onClick={() => void handlePickExisting()}
+              disabled={isWorking || !envConfig.pickerApiKey || !envConfig.appId}
+              className="w-full"
+            >
+              {folderBusy === "pick" ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <FolderSearch className="h-4 w-4" />
+              )}
+              Pick Existing Folder
+            </BracketButton>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void handlePickExisting()}
+              disabled={isWorking || !envConfig.pickerApiKey || !envConfig.appId}
+              className="flex w-full items-center justify-between rounded-lg border px-4 py-3 text-left transition-colors disabled:opacity-50"
+              style={{
+                backgroundColor: ATLAS_PALETTE.panelSurface,
+                borderColor: ATLAS_PALETTE.panelBorder,
+                color: ATLAS_PALETTE.text,
+              }}
+            >
+              <span className="flex items-center gap-2.5">
+                <FolderSearch className="h-4 w-4" style={{ color: ATLAS_PALETTE.gold }} />
+                <span className="font-semibold">Pick Existing Folder</span>
+              </span>
+              {folderBusy === "pick" && <Loader2 className="h-4 w-4 animate-spin" />}
+            </button>
+          )}
 
           <form
             onSubmit={(e) => void handleCreateFresh(e)}
-            className="space-y-2.5 rounded-lg border p-3.5"
-            style={{
-              backgroundColor: ATLAS_PALETTE.panelSurface,
-              borderColor: ATLAS_PALETTE.panelBorder,
-            }}
+            className="space-y-3 border-t pt-5"
+            style={{ borderColor: isSage ? SAGE_PALETTE.hairline : ATLAS_PALETTE.panelBorder }}
           >
             <label
               htmlFor="new-drive-folder-name"
-              className="block text-xs font-medium"
-              style={{ color: ATLAS_PALETTE.textMuted }}
+              className="block text-[11px] font-medium tracking-[0.06em] uppercase"
+              style={{ color: isSage ? SAGE_PALETTE.inkMuted : ATLAS_PALETTE.textMuted }}
             >
-              Or create a fresh Drive folder and switch to it
+              Create a new folder and switch to it
             </label>
             <input
               id="new-drive-folder-name"
@@ -405,40 +470,64 @@ export function FolderOptionsModal({ open, onClose }: FolderOptionsModalProps) {
               onChange={(e) => setNewName(e.target.value)}
               disabled={isWorking}
               placeholder="Star Atlas"
-              className="w-full rounded-md border px-3 py-2 text-xs outline-none"
-              style={{
-                backgroundColor: ATLAS_PALETTE.background,
-                borderColor: ATLAS_PALETTE.panelBorder,
-                color: ATLAS_PALETTE.text,
-              }}
+              className={
+                isSage
+                  ? "w-full border-b bg-transparent py-2 text-sm outline-none focus:border-[#141812]"
+                  : "w-full rounded-md border px-3 py-2 text-xs outline-none"
+              }
+              style={
+                isSage
+                  ? { borderColor: SAGE_PALETTE.hairlineStrong, color: SAGE_PALETTE.ink }
+                  : {
+                      backgroundColor: ATLAS_PALETTE.background,
+                      borderColor: ATLAS_PALETTE.panelBorder,
+                      color: ATLAS_PALETTE.text,
+                    }
+              }
             />
-            <button
-              type="submit"
-              disabled={isWorking || !newName.trim()}
-              className="flex w-full items-center justify-center gap-2 rounded-md border px-3 py-2 text-xs font-semibold disabled:opacity-50"
-              style={{
-                backgroundColor: ATLAS_PALETTE.goldBg,
-                borderColor: ATLAS_PALETTE.gold,
-                color: ATLAS_PALETTE.gold,
-              }}
-            >
-              {folderBusy === "create" ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <FolderPlus className="h-3.5 w-3.5" />
-              )}
-              Create New Folder
-            </button>
+            {isSage ? (
+              <BracketButton
+                type="submit"
+                variant="primary"
+                disabled={isWorking || !newName.trim()}
+                className="w-full"
+              >
+                {folderBusy === "create" ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <FolderPlus className="h-3.5 w-3.5" />
+                )}
+                Create New Folder
+              </BracketButton>
+            ) : (
+              <button
+                type="submit"
+                disabled={isWorking || !newName.trim()}
+                className="flex w-full items-center justify-center gap-2 rounded-md border px-3 py-2 text-xs font-semibold disabled:opacity-50"
+                style={{
+                  backgroundColor: ATLAS_PALETTE.goldBg,
+                  borderColor: ATLAS_PALETTE.gold,
+                  color: ATLAS_PALETTE.gold,
+                }}
+              >
+                {folderBusy === "create" ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <FolderPlus className="h-3.5 w-3.5" />
+                )}
+                Create New Folder
+              </button>
+            )}
           </form>
 
           {error && (
-            <p className="text-xs" style={{ color: ATLAS_PALETTE.coral }}>
+            <p className="text-xs" style={{ color: isSage ? SAGE_PALETTE.error : ATLAS_PALETTE.coral }}>
               {error}
             </p>
           )}
         </div>
       </div>
-    </div>
+    </ModalPortal>
   );
 }
 
@@ -612,13 +701,134 @@ export function GeminiKeySetupCard({
   );
 }
 
-export function GeminiKeyModal() {
-  const { isKeyModalOpen, closeKeyModal, geminiApiKey, clearGeminiKey } = useDrive();
+export function GeminiKeyModal({ theme = "dark" }: { theme?: "dark" | "sage" } = {}) {
+  const { isKeyModalOpen, closeKeyModal, geminiApiKey, clearGeminiKey, verifyAndSaveGeminiKey } = useDrive();
+  const [inputKey, setInputKey] = useState("");
+  const [showKey, setShowKey] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   if (!isKeyModalOpen) return null;
 
+  const isSage = theme === "sage";
+
+  if (isSage) {
+    const handleSageSubmit = async (e: React.FormEvent) => {
+      e.preventDefault();
+      setChecking(true);
+      setError(null);
+      const result = await verifyAndSaveGeminiKey(inputKey);
+      setChecking(false);
+      if (!result.valid) {
+        setError(result.error || "Could not verify Gemini API key.");
+        return;
+      }
+      setInputKey("");
+      closeKeyModal();
+    };
+
+    return (
+      <ModalPortal onClose={closeKeyModal} preventClose={checking} scrimColor="rgba(20, 24, 18, 0.48)">
+        <div
+          className="font-sage relative w-full max-w-md rounded-2xl border p-7 shadow-2xl"
+          style={{
+            backgroundColor: "#F6FAF3",
+            borderColor: SAGE_PALETTE.hairlineStrong,
+            color: SAGE_PALETTE.ink,
+          }}
+        >
+          <button
+            type="button"
+            onClick={closeKeyModal}
+            className="absolute top-5 right-5 rounded p-1 opacity-60 hover:opacity-100"
+            style={{ color: SAGE_PALETTE.ink }}
+            aria-label="Close modal"
+          >
+            <X className="h-4 w-4" />
+          </button>
+
+          <form onSubmit={(e) => void handleSageSubmit(e)} className="space-y-5">
+            <div className="space-y-1.5">
+              <h2 className="text-xl font-semibold tracking-tight">Gemini API Key</h2>
+              <p className="text-xs leading-relaxed" style={{ color: SAGE_PALETTE.inkSoft }}>
+                One free key from{" "}
+                <a
+                  href="https://aistudio.google.com/apikey"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="underline underline-offset-4"
+                  style={{ color: SAGE_PALETTE.ink }}
+                >
+                  aistudio.google.com/apikey
+                </a>{" "}
+                powers OCR, graphs, and explanations. Held in session memory only.
+              </p>
+            </div>
+
+            <div className="relative flex items-center">
+              <input
+                type={showKey ? "text" : "password"}
+                value={inputKey}
+                onChange={(e) => setInputKey(e.target.value)}
+                placeholder="AIza..."
+                autoComplete="off"
+                spellCheck={false}
+                required
+                className="w-full border-b bg-transparent py-2.5 pr-9 text-sm outline-none focus:border-[#141812]"
+                style={{
+                  borderColor: error ? SAGE_PALETTE.error : SAGE_PALETTE.hairlineStrong,
+                  color: SAGE_PALETTE.ink,
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => setShowKey((s) => !s)}
+                className="absolute right-1 p-1 opacity-60 hover:opacity-100"
+                style={{ color: SAGE_PALETTE.ink }}
+                aria-label={showKey ? "Hide API key" : "Show API key"}
+              >
+                {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+            </div>
+
+            {error && (
+              <p className="text-xs" style={{ color: SAGE_PALETTE.error }}>
+                {error}
+              </p>
+            )}
+
+            <BracketButton type="submit" variant="primary" disabled={checking || !inputKey.trim()} className="w-full">
+              {checking ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
+              {checking ? "Verifying..." : "Verify & Save"}
+            </BracketButton>
+          </form>
+
+          {geminiApiKey && (
+            <div
+              className="mt-5 flex items-center justify-between border-t pt-3 text-xs"
+              style={{ borderColor: SAGE_PALETTE.hairline }}
+            >
+              <span style={{ color: SAGE_PALETTE.inkMuted }}>Verified key active in this tab.</span>
+              <button
+                type="button"
+                onClick={() => {
+                  clearGeminiKey();
+                  closeKeyModal();
+                }}
+                className="underline"
+                style={{ color: SAGE_PALETTE.error }}
+              >
+                Clear key
+              </button>
+            </div>
+          )}
+        </div>
+      </ModalPortal>
+    );
+  }
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+    <ModalPortal onClose={closeKeyModal} scrimColor="rgba(0, 0, 0, 0.78)">
       <div
         className="relative w-full max-w-md rounded-lg border p-6 shadow-2xl"
         style={{
@@ -664,6 +874,6 @@ export function GeminiKeyModal() {
           </div>
         )}
       </div>
-    </div>
+    </ModalPortal>
   );
 }

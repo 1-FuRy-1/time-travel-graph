@@ -3,11 +3,13 @@
 :root {
   --font-serif: var(--font-stix), Georgia, serif;
   --font-sans: var(--font-alegreya), system-ui, sans-serif;
+  --font-ui: var(--font-manrope), system-ui, sans-serif;
 }
 
 @theme inline {
   --font-serif: var(--font-stix), Georgia, serif;
   --font-sans: var(--font-alegreya), system-ui, sans-serif;
+  --font-ui: var(--font-manrope), system-ui, sans-serif;
 }
 
 body {
@@ -16,6 +18,10 @@ body {
   color: #E8ECF5;
   margin: 0;
   padding: 0;
+}
+
+.font-sage {
+  font-family: var(--font-ui);
 }
 
 .font-atlas-serif {
@@ -27,15 +33,15 @@ body {
 }
 
 .katex {
-  color: #E8ECF5;
+  color: #141812;
 }
 
 .katex-display {
   margin: 0.75rem 0;
   padding: 0.75rem 0.9rem;
-  border-radius: 6px;
-  background-color: #0B1224;
-  border: 1px solid #24324E;
+  border-radius: 8px;
+  background-color: #EDF3E8;
+  border: 1px solid rgba(20, 24, 18, 0.14);
   overflow-x: auto;
   overflow-y: hidden;
 }

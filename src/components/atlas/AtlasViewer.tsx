@@ -2,12 +2,13 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ReconnectDriveBanner } from "@/components/drive/DriveGate";
-import { StarAtlasCanvas } from "@/components/atlas/StarAtlasCanvas";
+import { AtlasListView } from "@/components/atlas/AtlasListView";
+import { StaircaseCanvas } from "@/components/atlas/StaircaseCanvas";
 import { ReadingPanel } from "@/components/panel/ReadingPanel";
 import { TopBar } from "@/components/panel/TopBar";
-import { computeTowerLayout } from "@/lib/tower-layout";
+import { computeStaircaseLayout } from "@/lib/staircase-layout";
 import { ATLAS_PALETTE } from "@/styles/atlas-tokens";
-import type { DocumentChunk, ExplainResponse, StoredDocument } from "@/types/graph";
+import type { ConceptEdge, DocumentChunk, ExplainResponse, StoredDocument } from "@/types/graph";
 
 interface AtlasViewerProps {
   doc: StoredDocument;
@@ -27,13 +28,15 @@ interface AtlasViewerProps {
 
 function getActivePrerequisitePath(
   doc: StoredDocument,
-  selectedNodeId: string | null
-): { nodeIds: Set<string>; edgeIds: Set<string> } {
+  selectedNodeId: string | null,
+  understoodSet: Set<string>
+): { nodeIds: Set<string>; missingNodeIds: Set<string>; edges: ConceptEdge[] } {
   const nodeIds = new Set<string>();
-  const edgeIds = new Set<string>();
-  if (!selectedNodeId) return { nodeIds, edgeIds };
+  const missingNodeIds = new Set<string>();
+  const edges: ConceptEdge[] = [];
+  if (!selectedNodeId) return { nodeIds, missingNodeIds, edges };
 
-  const incomingByTarget = new Map<string, typeof doc.graph.edges>();
+  const incomingByTarget = new Map<string, ConceptEdge[]>();
   for (const edge of doc.graph.edges) {
     const list = incomingByTarget.get(edge.target) ?? [];
     list.push(edge);
@@ -46,7 +49,10 @@ function getActivePrerequisitePath(
   while (queue.length > 0) {
     const current = queue.shift()!;
     for (const edge of incomingByTarget.get(current) ?? []) {
-      edgeIds.add(edge.id);
+      edges.push(edge);
+      if (!understoodSet.has(edge.source)) {
+        missingNodeIds.add(edge.source);
+      }
       if (!nodeIds.has(edge.source)) {
         nodeIds.add(edge.source);
         queue.push(edge.source);
@@ -54,7 +60,7 @@ function getActivePrerequisitePath(
     }
   }
 
-  return { nodeIds, edgeIds };
+  return { nodeIds, missingNodeIds, edges };
 }
 
 export function AtlasViewer({
@@ -72,6 +78,7 @@ export function AtlasViewer({
   onOpenKeyModal,
   onRequestExplain,
 }: AtlasViewerProps) {
+  const [viewMode, setViewMode] = useState<"staircase" | "list">("staircase");
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(() => {
     if (defaultSelectedNodeId && doc.graph.nodes.some((n) => n.id === defaultSelectedNodeId)) {
       return defaultSelectedNodeId;
@@ -86,6 +93,7 @@ export function AtlasViewer({
     return doc.graph.nodes[0]?.id ?? null;
   });
 
+  const [focusNonce, setFocusNonce] = useState(0);
   const [explaining, setExplaining] = useState(false);
   const [explainStatus, setExplainStatus] = useState<string | null>(null);
   const [explainError, setExplainError] = useState<string | null>(null);
@@ -99,7 +107,8 @@ export function AtlasViewer({
     };
   }, []);
 
-  const layout = useMemo(() => computeTowerLayout(doc), [doc]);
+  const layout = useMemo(() => computeStaircaseLayout(doc), [doc]);
+  const understoodSet = useMemo(() => new Set(understoodIds), [understoodIds]);
 
   const chunksById = useMemo(() => {
     const map = new Map<string, DocumentChunk>();
@@ -123,14 +132,19 @@ export function AtlasViewer({
   }, [doc.explanationCache, selectedNodeId]);
 
   const activePath = useMemo(
-    () => getActivePrerequisitePath(doc, selectedNodeId),
-    [doc, selectedNodeId]
+    () => getActivePrerequisitePath(doc, selectedNodeId, understoodSet),
+    [doc, selectedNodeId, understoodSet]
   );
 
   const handleSelectNode = (nodeId: string) => {
     setSelectedNodeId(nodeId);
     setExplainError(null);
     setExplainStatus(null);
+  };
+
+  const handleSelectFromSearchOrList = (nodeId: string) => {
+    handleSelectNode(nodeId);
+    setFocusNonce((n) => n + 1);
   };
 
   const handleExplainClick = async (bypassCache = false) => {
@@ -171,46 +185,61 @@ export function AtlasViewer({
 
   return (
     <div
-      className="flex h-screen w-screen flex-col overflow-hidden"
-      style={{ backgroundColor: ATLAS_PALETTE.background }}
+      className="font-sage flex h-screen w-screen flex-col overflow-hidden"
+      style={{ background: ATLAS_PALETTE.backdropGradient }}
     >
       <TopBar
         docTitle={doc.title}
         understoodCount={understoodIds.length}
         totalCount={doc.graph.nodes.length}
+        nodes={doc.graph.nodes}
+        viewMode={viewMode}
+        onChangeViewMode={setViewMode}
+        onSelectSearchResult={handleSelectFromSearchOrList}
         backHref={backHref}
         backLabel={backLabel}
         mode={mode}
         syncStatus={syncStatus}
         isTokenExpired={isTokenExpired}
         onReconnectDrive={onReconnectDrive}
-        hasGeminiKey={hasGeminiKey}
-        onOpenKeyModal={onOpenKeyModal}
       />
 
-      {mode === "drive" && <ReconnectDriveBanner />}
+      {mode === "drive" && <ReconnectDriveBanner theme="sage" />}
 
-      <main className="flex min-h-0 flex-1 overflow-hidden">
-        <section className="h-full w-2/3 min-w-0">
-          <StarAtlasCanvas
-            doc={doc}
-            layout={layout}
-            understoodNodeIds={understoodIds}
-            selectedNodeId={selectedNodeId}
-            activePathNodeIds={activePath.nodeIds}
-            activeEdgeIds={activePath.edgeIds}
-            onSelectNode={handleSelectNode}
-          />
+      <main className="flex min-h-0 flex-1 overflow-hidden max-[700px]:flex-col">
+        <section className="h-full w-1/2 min-w-0 max-[700px]:h-[62%] max-[700px]:w-full">
+          {viewMode === "staircase" ? (
+            <StaircaseCanvas
+              doc={doc}
+              layout={layout}
+              understoodSet={understoodSet}
+              selectedNodeId={selectedNodeId}
+              missingNodeIds={activePath.missingNodeIds}
+              activePathNodeIds={activePath.nodeIds}
+              activePathEdges={activePath.edges}
+              focusNonce={focusNonce}
+              onSelectNode={handleSelectNode}
+            />
+          ) : (
+            <AtlasListView
+              nodes={doc.graph.nodes}
+              understoodSet={understoodSet}
+              selectedNodeId={selectedNodeId}
+              missingNodeIds={activePath.missingNodeIds}
+              onSelectNode={handleSelectFromSearchOrList}
+              onToggleUnderstood={onToggleUnderstood}
+            />
+          )}
         </section>
 
-        <section className="flex h-full w-1/3 min-w-[340px] max-w-[520px] flex-col">
+        <section className="flex h-full w-1/2 min-w-0 flex-col max-[700px]:h-[38%] max-[700px]:w-full">
           <ReadingPanel
             node={selectedNode}
             explanation={activeExplanation}
             chunksById={chunksById}
-            isUnderstood={selectedNode ? understoodIds.includes(selectedNode.id) : false}
+            isUnderstood={selectedNode ? understoodSet.has(selectedNode.id) : false}
             onToggleUnderstood={onToggleUnderstood}
-            onSelectNode={handleSelectNode}
+            onSelectNode={handleSelectFromSearchOrList}
             mode={mode}
             hasGeminiKey={hasGeminiKey}
             explaining={explaining}

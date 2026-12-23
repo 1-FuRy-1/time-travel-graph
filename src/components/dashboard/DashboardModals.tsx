@@ -1,13 +1,20 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, FileUp, Loader2, Paperclip, Plus, ScanText, X } from "lucide-react";
+import { BracketButton } from "@/components/ui/BracketButton";
+import { ModalPortal } from "@/components/ui/ModalPortal";
 import { UPLOAD_LIMITS } from "@/config/limits";
 import { downloadJsonFile, findPdfInFolderByName, uploadPdfToDrive } from "@/lib/drive/client";
 import { useDrive } from "@/lib/drive/context";
 import { createGraphBundleInDrive, saveAttachedSliceBundle } from "@/lib/drive/sync";
-import { inspectPdfFile, sliceAndExtractPdfPages } from "@/lib/pdf-client";
-import { ATLAS_PALETTE } from "@/styles/atlas-tokens";
+import {
+  inspectPdfFile,
+  sliceAndExtractPdfPages,
+  splitPagesIntoChunks,
+  type SlicedPdfPage,
+} from "@/lib/pdf-client";
+import { SAGE_PALETTE } from "@/styles/sage-tokens";
 import {
   DriveGraphFileSchema,
   type DriveIndexGraphEntry,
@@ -15,14 +22,17 @@ import {
   type MergeResponse,
   type SourcePdfMeta,
 } from "@/types/drive";
+import type { ConceptGraph, DocumentChunk } from "@/types/graph";
 
 interface LimitsShape {
-  BYOK_MAX_PAGES_PER_SLICE: number;
-  BYOK_MAX_CHARS_PER_SLICE: number;
+  AUTO_CHUNK_MAX_PAGES: number;
+  AUTO_CHUNK_MAX_CHARS: number;
+  MAX_TOTAL_PAGES_PER_RUN: number;
   BYOK_MAX_OCR_PAGES_PER_SLICE: number;
   MAX_OCR_BATCH_IMAGES: number;
   MAX_OCR_IMAGE_KB: number;
   OCR_AUTO_DETECT_MIN_CHARS: number;
+  OCR_AUTO_DETECT_MIN_WORDS: number;
 }
 
 interface PdfModalProps {
@@ -32,12 +42,95 @@ interface PdfModalProps {
   onSuccess: (graphId: string) => void;
 }
 
+interface CompletedChunk {
+  chunkKey: string;
+  startPage: number;
+  endPage: number;
+  sourceId: string;
+  graph: ConceptGraph;
+  chunks: DocumentChunk[];
+}
+
+interface ResumeState {
+  runKey: string;
+  extractedPages: Map<number, SlicedPdfPage>;
+  completedChunks: Map<string, CompletedChunk>;
+}
+
 function makeShortId(prefix?: string): string {
   const rand =
     typeof crypto !== "undefined" && crypto.randomUUID
       ? crypto.randomUUID().slice(0, 8)
       : Math.random().toString(36).slice(2, 10);
   return prefix ? `${prefix}_${rand}` : rand;
+}
+
+async function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function formatApiError(res: Response, label: string): Promise<string> {
+  let code = "";
+  let detail = "";
+  try {
+    const body = (await res.json()) as { code?: string; error?: string; message?: string };
+    code = body.code ?? "";
+    detail = body.error || body.message || "";
+  } catch {
+    detail = res.statusText || "";
+  }
+  const codePart = code ? ` (${code})` : "";
+  return `${label} failed [HTTP ${res.status}${codePart}]${detail ? `: ${detail}` : ""}`;
+}
+
+async function postJsonWithRetry<T>(params: {
+  url: string;
+  body: unknown;
+  apiKey: string;
+  label: string;
+  onStatus?: (msg: string) => void;
+  maxAttempts?: number;
+}): Promise<T> {
+  const maxAttempts = params.maxAttempts ?? 4;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const res = await fetch(params.url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-user-api-key": params.apiKey,
+      },
+      body: JSON.stringify(params.body),
+    });
+
+    if (res.ok) {
+      return (await res.json()) as T;
+    }
+
+    const retryable =
+      res.status === 429 ||
+      res.status === 503 ||
+      res.status === 502 ||
+      res.status === 504 ||
+      res.status === 500;
+
+    if (retryable && attempt < maxAttempts) {
+      const retryHeader = Number(res.headers.get("Retry-After"));
+      const delayMs =
+        Number.isFinite(retryHeader) && retryHeader > 0
+          ? retryHeader * 1000
+          : Math.min(24_000, 3000 * Math.pow(2, attempt - 1)) + Math.floor(Math.random() * 800);
+      params.onStatus?.(
+        `${params.label}: HTTP ${res.status}, waiting ${Math.round(delayMs / 1000)}s before retry ${attempt + 1}/${maxAttempts}...`
+      );
+      await sleep(delayMs);
+      continue;
+    }
+
+    throw new Error(await formatApiError(res, params.label));
+  }
+
+  throw new Error(`${params.label} failed after ${maxAttempts} attempts.`);
 }
 
 export function PdfIngestModal({ mode, targetEntry, onClose, onSuccess }: PdfModalProps) {
@@ -54,12 +147,14 @@ export function PdfIngestModal({ mode, targetEntry, onClose, onSuccess }: PdfMod
   } = useDrive();
 
   const [limits, setLimits] = useState<LimitsShape>({
-    BYOK_MAX_PAGES_PER_SLICE: UPLOAD_LIMITS.BYOK_MAX_PAGES_PER_SLICE,
-    BYOK_MAX_CHARS_PER_SLICE: UPLOAD_LIMITS.BYOK_MAX_CHARS_PER_SLICE,
+    AUTO_CHUNK_MAX_PAGES: UPLOAD_LIMITS.AUTO_CHUNK_MAX_PAGES,
+    AUTO_CHUNK_MAX_CHARS: UPLOAD_LIMITS.AUTO_CHUNK_MAX_CHARS,
+    MAX_TOTAL_PAGES_PER_RUN: UPLOAD_LIMITS.MAX_TOTAL_PAGES_PER_RUN,
     BYOK_MAX_OCR_PAGES_PER_SLICE: UPLOAD_LIMITS.BYOK_MAX_OCR_PAGES_PER_SLICE,
     MAX_OCR_BATCH_IMAGES: UPLOAD_LIMITS.MAX_OCR_BATCH_IMAGES,
     MAX_OCR_IMAGE_KB: UPLOAD_LIMITS.MAX_OCR_IMAGE_KB,
     OCR_AUTO_DETECT_MIN_CHARS: UPLOAD_LIMITS.OCR_AUTO_DETECT_MIN_CHARS,
+    OCR_AUTO_DETECT_MIN_WORDS: UPLOAD_LIMITS.OCR_AUTO_DETECT_MIN_WORDS,
   });
 
   const [file, setFile] = useState<File | null>(null);
@@ -74,6 +169,9 @@ export function PdfIngestModal({ mode, targetEntry, onClose, onSuccess }: PdfMod
   const [progressText, setProgressText] = useState("");
   const [progressPct, setProgressPct] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [hasResumableState, setHasResumableState] = useState(false);
+
+  const resumeRef = useRef<ResumeState | null>(null);
 
   useEffect(() => {
     fetch("/api/limits")
@@ -88,6 +186,8 @@ export function PdfIngestModal({ mode, targetEntry, onClose, onSuccess }: PdfMod
 
   const handleFileChange = async (selected: File | null) => {
     setError(null);
+    setHasResumableState(false);
+    resumeRef.current = null;
     setFile(selected);
     setTotalPages(0);
     if (!selected) return;
@@ -101,7 +201,7 @@ export function PdfIngestModal({ mode, targetEntry, onClose, onSuccess }: PdfMod
       const info = await inspectPdfFile(selected);
       setTotalPages(info.numPages);
       setStartPage(1);
-      setEndPage(Math.min(info.numPages, limits.BYOK_MAX_PAGES_PER_SLICE));
+      setEndPage(Math.min(info.numPages, 13));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not read PDF file.");
       setFile(null);
@@ -129,75 +229,200 @@ export function PdfIngestModal({ mode, targetEntry, onClose, onSuccess }: PdfMod
       setError("Enter a valid page range within the PDF.");
       return;
     }
-    if (sliceCount > limits.BYOK_MAX_PAGES_PER_SLICE) {
+    if (sliceCount > limits.MAX_TOTAL_PAGES_PER_RUN) {
       setError(
-        `Please select at most ${limits.BYOK_MAX_PAGES_PER_SLICE} pages per slice. For larger PDFs, upload one chapter at a time and attach additional chapters.`
+        `Selected range (${sliceCount} pages) exceeds the ${limits.MAX_TOTAL_PAGES_PER_RUN}-page safety limit per run. Select a smaller range first.`
       );
       return;
     }
 
-    // Use clean UUID stem (no redundant "graph_" prefix) so Drive filenames are graph_<id>.json
+    const runKey = `${file.name}:${file.size}:${file.lastModified}:${startPage}-${endPage}:${forceOcr}`;
+    if (!resumeRef.current || resumeRef.current.runKey !== runKey) {
+      resumeRef.current = {
+        runKey,
+        extractedPages: new Map<number, SlicedPdfPage>(),
+        completedChunks: new Map<string, CompletedChunk>(),
+      };
+    }
+    const resumeState = resumeRef.current;
+
     const graphId = mode === "attach" && targetEntry ? targetEntry.id : makeShortId();
-    const sourceId = makeShortId("src");
     const effectiveTitle = (title.trim() || file.name.replace(/\.pdf$/i, "")).slice(0, 200);
 
     setRunning(true);
     setSyncStatus("syncing");
 
     try {
-      // 1. Slice PDF locally in browser (digital text + auto/forced OCR batches of <= 2)
+      // 1. Read PDF pages (digital text first; OCR only truly scanned pages; reuses cached pages on retry)
       const sliced = await sliceAndExtractPdfPages({
         file,
         startPage,
         endPage,
         forceOcr,
         geminiApiKey,
+        existingPages: resumeState.extractedPages,
         onProgress: (status, pct) => {
           setProgressText(status);
-          setProgressPct(Math.round(pct * 0.55));
+          setProgressPct(Math.round(pct * 0.45));
         },
         limits: {
-          maxPagesPerSlice: limits.BYOK_MAX_PAGES_PER_SLICE,
-          maxCharsPerSlice: limits.BYOK_MAX_CHARS_PER_SLICE,
+          maxPagesPerSlice: limits.MAX_TOTAL_PAGES_PER_RUN,
           maxOcrPagesPerSlice: limits.BYOK_MAX_OCR_PAGES_PER_SLICE,
           maxOcrBatchImages: limits.MAX_OCR_BATCH_IMAGES,
           maxOcrImageKb: limits.MAX_OCR_IMAGE_KB,
           ocrAutoDetectMinChars: limits.OCR_AUTO_DETECT_MIN_CHARS,
+          ocrAutoDetectMinWords: limits.OCR_AUTO_DETECT_MIN_WORDS,
         },
       });
 
-      const pageRange = {
+      // 2. Auto-split into strictly disjoint chunks (<= 13 pages AND <= 42k chars) — zero overlapping boundary pages
+      const pageChunks = splitPagesIntoChunks(
+        sliced.pages,
+        limits.AUTO_CHUNK_MAX_PAGES,
+        limits.AUTO_CHUNK_MAX_CHARS
+      );
+
+      // 3. Process chunks sequentially; skip chunks already finished in resumeState
+      const orderedCompleted: CompletedChunk[] = [];
+      for (let i = 0; i < pageChunks.length; i++) {
+        const chunk = pageChunks[i];
+        const chunkKey = `${chunk.startPage}-${chunk.endPage}`;
+        const existingDone = resumeState.completedChunks.get(chunkKey);
+        const pctBase = 45 + Math.round((i / pageChunks.length) * 35);
+
+        if (existingDone) {
+          orderedCompleted.push(existingDone);
+          continue;
+        }
+
+        const sourceId = makeShortId("src");
+        const chunkLabel =
+          pageChunks.length > 1
+            ? `Chunk ${i + 1}/${pageChunks.length} (p.${chunk.startPage}–${chunk.endPage})`
+            : `Pages ${chunk.startPage}–${chunk.endPage}`;
+
+        setProgressText(`Extracting ${chunkLabel}...`);
+        setProgressPct(pctBase);
+
+        const extracted = await postJsonWithRetry<ExtractResponse>({
+          url: "/api/extract",
+          apiKey: geminiApiKey,
+          label: chunkLabel,
+          onStatus: (msg) => setProgressText(msg),
+          body: {
+            title: effectiveTitle,
+            pages: chunk.pages.map((p) => ({ pageNumber: p.pageNumber, text: p.text })),
+            pageRange: {
+              startPage: chunk.startPage,
+              endPage: chunk.endPage,
+              totalDocumentPages: totalPages || endPage,
+            },
+            sourceId,
+          },
+        });
+
+        const completed: CompletedChunk = {
+          chunkKey,
+          startPage: chunk.startPage,
+          endPage: chunk.endPage,
+          sourceId,
+          graph: extracted.graph,
+          chunks: extracted.chunks,
+        };
+        resumeState.completedChunks.set(chunkKey, completed);
+        orderedCompleted.push(completed);
+        setHasResumableState(true);
+      }
+
+      // 4. Combine/Merge extracted chunks (nodes+edges only on /api/merge)
+      let finalGraph: ConceptGraph;
+      let finalChunks: DocumentChunk[] = orderedCompleted.flatMap((c) => c.chunks);
+      let nodeIdRedirects: Record<string, string> = {};
+
+      if (mode === "new") {
+        if (orderedCompleted.length === 1) {
+          finalGraph = orderedCompleted[0].graph;
+        } else {
+          setProgressText(`Merging ${orderedCompleted.length} chunks into one graph...`);
+          setProgressPct(82);
+          const merged = await postJsonWithRetry<MergeResponse>({
+            url: "/api/merge",
+            apiKey: geminiApiKey,
+            label: "Chunk merge",
+            onStatus: (msg) => setProgressText(msg),
+            body: {
+              mode: "combine",
+              graphs: orderedCompleted.map((c, idx) => ({
+                id: c.sourceId,
+                sourceId: c.sourceId,
+                title: `${effectiveTitle} (Part ${idx + 1}: p.${c.startPage}–${c.endPage})`,
+                pageRange: {
+                  startPage: c.startPage,
+                  endPage: c.endPage,
+                  totalDocumentPages: totalPages || endPage,
+                },
+                nodes: c.graph.nodes,
+                edges: c.graph.edges,
+              })),
+            },
+          });
+          finalGraph = merged.mergedGraph;
+        }
+      } else {
+        if (!targetEntry) {
+          throw new Error("Missing target graph to attach PDF to.");
+        }
+        setProgressText("Loading existing graph from Drive...");
+        setProgressPct(80);
+        const existingGraphFile = await runWithDriveErrorHandling(() =>
+          downloadJsonFile(targetEntry.graphFileId, DriveGraphFileSchema)
+        );
+
+        setProgressText("Merging new pages into existing graph...");
+        setProgressPct(84);
+        const merged = await postJsonWithRetry<MergeResponse>({
+          url: "/api/merge",
+          apiKey: geminiApiKey,
+          label: "Attach merge",
+          onStatus: (msg) => setProgressText(msg),
+          body: {
+            mode: "attach",
+            graphs: [
+              {
+                id: existingGraphFile.id,
+                title: existingGraphFile.title,
+                nodes: existingGraphFile.graph.nodes,
+                edges: existingGraphFile.graph.edges,
+              },
+              ...orderedCompleted.map((c) => ({
+                id: c.sourceId,
+                sourceId: c.sourceId,
+                title: `${file.name} (p.${c.startPage}–${c.endPage})`,
+                pageRange: {
+                  startPage: c.startPage,
+                  endPage: c.endPage,
+                  totalDocumentPages: totalPages || endPage,
+                },
+                nodes: c.graph.nodes,
+                edges: c.graph.edges,
+              })),
+            ],
+          },
+        });
+        finalGraph = merged.mergedGraph;
+        nodeIdRedirects = merged.nodeIdRedirects;
+      }
+
+      // 5. Upload source PDF strictly inside folderId ONLY after extraction & merge succeed (reuses existing file name)
+      const primarySourceId = orderedCompleted[0].sourceId;
+      const fullPageRange = {
         startPage,
         endPage,
         totalDocumentPages: totalPages || endPage,
       };
 
-      // 2. Stateless concept extraction FIRST so retries on Gemini errors never upload duplicate PDFs
-      setProgressText("Extracting concept dependency graph...");
-      setProgressPct(65);
-      const extractRes = await fetch("/api/extract", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-user-api-key": geminiApiKey,
-        },
-        body: JSON.stringify({
-          title: effectiveTitle,
-          pages: sliced.pages.map((p) => ({ pageNumber: p.pageNumber, text: p.text })),
-          pageRange,
-          sourceId,
-        }),
-      });
-
-      if (!extractRes.ok) {
-        const errBody = (await extractRes.json().catch(() => ({}))) as { error?: string };
-        throw new Error(errBody.error || `Extraction failed (${extractRes.status})`);
-      }
-
-      const extracted = (await extractRes.json()) as ExtractResponse;
-
-      // 3. Upload source PDF strictly inside folderId (reuse existing PDF if same name already exists)
       setProgressText("Saving source PDF in your Drive folder...");
+      setProgressPct(88);
       const existingPdf = await runWithDriveErrorHandling(() =>
         findPdfInFolderByName(folderId, file.name)
       );
@@ -208,25 +433,25 @@ export function PdfIngestModal({ mode, targetEntry, onClose, onSuccess }: PdfMod
             file,
             folderId,
             graphId,
-            sourceId,
+            sourceId: primarySourceId,
             onProgress: (uploadPct) => {
-              setProgressPct(Math.round(70 + uploadPct * 0.14));
+              setProgressPct(Math.round(88 + uploadPct * 0.06));
             },
           })
         ));
 
       const newSourcePdf: SourcePdfMeta = {
-        sourceId,
+        sourceId: primarySourceId,
         fileName: file.name,
         driveFileId: uploadedPdf.id,
         sizeBytes: file.size,
-        pageRange,
+        pageRange: fullPageRange,
         addedAt: new Date().toISOString(),
       };
 
       if (mode === "new") {
         setProgressText("Saving graph to Google Drive...");
-        setProgressPct(90);
+        setProgressPct(95);
         const { index: nextIndex } = await runWithDriveErrorHandling(() =>
           createGraphBundleInDrive({
             folderId,
@@ -235,66 +460,28 @@ export function PdfIngestModal({ mode, targetEntry, onClose, onSuccess }: PdfMod
             graphId,
             title: effectiveTitle,
             sourcePdf: newSourcePdf,
-            chunks: extracted.chunks,
-            graph: extracted.graph,
+            chunks: finalChunks,
+            graph: finalGraph,
           })
         );
         updateLocalIndex(nextIndex);
         markSyncedNow();
+        resumeRef.current = null;
+        setHasResumableState(false);
         setProgressPct(100);
         onSuccess(graphId);
         return;
       }
 
-      // ATTACH MODE: load existing graph -> /api/merge (nodes+edges only) -> remap progress & explanations -> save
+      // ATTACH SAVE
       if (!targetEntry) {
         throw new Error("Missing target graph to attach PDF to.");
       }
-
-      setProgressText("Loading existing graph from Drive...");
-      setProgressPct(80);
       const existingGraphFile = await runWithDriveErrorHandling(() =>
         downloadJsonFile(targetEntry.graphFileId, DriveGraphFileSchema)
       );
-
-      setProgressText("Merging new slice into existing graph...");
-      setProgressPct(86);
-      const mergeRes = await fetch("/api/merge", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-user-api-key": geminiApiKey,
-        },
-        body: JSON.stringify({
-          mode: "attach",
-          graphs: [
-            {
-              id: existingGraphFile.id,
-              title: existingGraphFile.title,
-              nodes: existingGraphFile.graph.nodes,
-              edges: existingGraphFile.graph.edges,
-            },
-            {
-              id: sourceId,
-              sourceId,
-              title: file.name,
-              pageRange,
-              nodes: extracted.graph.nodes,
-              edges: extracted.graph.edges,
-            },
-          ],
-        }),
-      });
-
-      if (!mergeRes.ok) {
-        const errBody = (await mergeRes.json().catch(() => ({}))) as { error?: string };
-        throw new Error(errBody.error || `Merge failed (${mergeRes.status})`);
-      }
-
-      const mergeResult = (await mergeRes.json()) as MergeResponse;
-
       setProgressText("Remapping progress and saving to Drive...");
-      setProgressPct(94);
+      setProgressPct(95);
       const { index: nextIndex } = await runWithDriveErrorHandling(() =>
         saveAttachedSliceBundle({
           indexFileId,
@@ -302,65 +489,80 @@ export function PdfIngestModal({ mode, targetEntry, onClose, onSuccess }: PdfMod
           entry: targetEntry,
           existingGraphFile,
           newSourcePdf,
-          mergedGraph: mergeResult.mergedGraph,
-          prefixedNewChunks: extracted.chunks,
-          nodeIdRedirects: mergeResult.nodeIdRedirects,
+          mergedGraph: finalGraph,
+          prefixedNewChunks: finalChunks,
+          nodeIdRedirects,
         })
       );
 
       updateLocalIndex(nextIndex);
       markSyncedNow();
+      resumeRef.current = null;
+      setHasResumableState(false);
       setProgressPct(100);
       onSuccess(targetEntry.id);
     } catch (err) {
       setSyncStatus("error");
-      setError(err instanceof Error ? err.message : "Failed to process PDF.");
+      const msg = err instanceof Error ? err.message : "Failed to process PDF.";
+      console.error("[PdfIngestModal]", err);
+      setError(msg);
+      if (
+        resumeRef.current &&
+        (resumeRef.current.completedChunks.size > 0 || resumeRef.current.extractedPages.size > 0)
+      ) {
+        setHasResumableState(true);
+      }
     } finally {
       setRunning(false);
     }
   };
 
-  const selectedRangeCount = Math.max(0, endPage - startPage + 1);
+  const completedChunkCount = resumeRef.current?.completedChunks.size ?? 0;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+    <ModalPortal onClose={onClose} preventClose={running} scrimColor="rgba(20, 24, 18, 0.48)">
       <div
-        className="relative w-full max-w-lg rounded-xl border p-6 shadow-2xl"
+        className="font-sage relative max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-2xl border p-7 shadow-2xl"
         style={{
-          backgroundColor: ATLAS_PALETTE.panelBg,
-          borderColor: ATLAS_PALETTE.panelBorder,
-          color: ATLAS_PALETTE.text,
+          backgroundColor: "#F6FAF3",
+          borderColor: SAGE_PALETTE.hairlineStrong,
+          color: SAGE_PALETTE.ink,
         }}
       >
         <button
           type="button"
           onClick={onClose}
           disabled={running}
-          className="absolute top-4 right-4 rounded p-1 opacity-70 hover:opacity-100 disabled:opacity-30"
-          style={{ color: ATLAS_PALETTE.textMuted }}
+          className="absolute top-5 right-5 rounded p-1 opacity-60 hover:opacity-100 disabled:opacity-30"
+          style={{ color: SAGE_PALETTE.ink }}
           aria-label="Close modal"
         >
           <X className="h-4 w-4" />
         </button>
 
-        <div className="mb-4 flex items-center gap-2">
+        <div className="mb-5 flex items-center gap-2.5">
           {mode === "attach" ? (
-            <Paperclip className="h-5 w-5" style={{ color: ATLAS_PALETTE.gold }} />
+            <Paperclip className="h-5 w-5" style={{ color: SAGE_PALETTE.ink }} />
           ) : (
-            <Plus className="h-5 w-5" style={{ color: ATLAS_PALETTE.gold }} />
+            <span
+              className="flex h-7 w-7 items-center justify-center rounded-full"
+              style={{ backgroundColor: SAGE_PALETTE.lime }}
+            >
+              <Plus className="h-4 w-4" style={{ color: SAGE_PALETTE.ink }} />
+            </span>
           )}
-          <h2 className="font-atlas-serif text-xl font-semibold">
-            {mode === "attach" ? `Attach PDF to "${targetEntry?.title}"` : "Create New Graph"}
+          <h2 className="text-xl font-semibold tracking-tight">
+            {mode === "attach" ? `Attach PDF to "${targetEntry?.title}"` : "Create a new graph"}
           </h2>
         </div>
 
-        <form onSubmit={(e) => void handleSubmit(e)} className="font-atlas-sans space-y-4 text-sm">
+        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4 text-sm">
           {mode === "new" && (
             <div>
               <label
                 htmlFor="graph-title"
-                className="mb-1 block text-xs font-medium"
-                style={{ color: ATLAS_PALETTE.textMuted }}
+                className="mb-1 block text-[11px] font-medium tracking-[0.06em] uppercase"
+                style={{ color: SAGE_PALETTE.inkMuted }}
               >
                 Graph Title
               </label>
@@ -372,11 +574,10 @@ export function PdfIngestModal({ mode, targetEntry, onClose, onSuccess }: PdfMod
                 placeholder="e.g., CS229 Machine Learning Notes"
                 required
                 disabled={running}
-                className="w-full rounded-md border px-3 py-2 text-sm outline-none"
+                className="w-full border-b bg-transparent py-2 text-sm outline-none focus:border-[#141812]"
                 style={{
-                  backgroundColor: ATLAS_PALETTE.background,
-                  borderColor: ATLAS_PALETTE.panelBorder,
-                  color: ATLAS_PALETTE.text,
+                  borderColor: SAGE_PALETTE.hairlineStrong,
+                  color: SAGE_PALETTE.ink,
                 }}
               />
             </div>
@@ -385,26 +586,26 @@ export function PdfIngestModal({ mode, targetEntry, onClose, onSuccess }: PdfMod
           <div>
             <label
               htmlFor="pdf-file-input"
-              className="mb-1 block text-xs font-medium"
-              style={{ color: ATLAS_PALETTE.textMuted }}
+              className="mb-1.5 block text-[11px] font-medium tracking-[0.06em] uppercase"
+              style={{ color: SAGE_PALETTE.inkMuted }}
             >
-              Source PDF (digital text or handwritten notes)
+              Source PDF (digital or scanned)
             </label>
             <label
               htmlFor="pdf-file-input"
-              className="flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed px-4 py-5 text-center text-xs transition-colors hover:opacity-90"
+              className="flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed px-4 py-6 text-center text-xs transition-colors hover:bg-[#D4F57A]/20"
               style={{
-                backgroundColor: ATLAS_PALETTE.panelSurface,
-                borderColor: ATLAS_PALETTE.panelBorder,
-                color: ATLAS_PALETTE.textMuted,
+                backgroundColor: "rgba(255,255,255,0.65)",
+                borderColor: SAGE_PALETTE.hairlineStrong,
+                color: SAGE_PALETTE.inkMuted,
               }}
             >
               {inspecting ? (
-                <Loader2 className="h-5 w-5 animate-spin" style={{ color: ATLAS_PALETTE.gold }} />
+                <Loader2 className="h-5 w-5 animate-spin" style={{ color: SAGE_PALETTE.ink }} />
               ) : (
-                <FileUp className="h-5 w-5" style={{ color: ATLAS_PALETTE.gold }} />
+                <FileUp className="h-5 w-5" style={{ color: SAGE_PALETTE.ink }} />
               )}
-              <span style={{ color: ATLAS_PALETTE.text }}>
+              <span className="font-medium" style={{ color: SAGE_PALETTE.ink }}>
                 {file ? file.name : "Click to choose a PDF file"}
               </span>
               {totalPages > 0 && (
@@ -426,22 +627,24 @@ export function PdfIngestModal({ mode, targetEntry, onClose, onSuccess }: PdfMod
 
           {totalPages > 0 && (
             <div
-              className="space-y-3 rounded-lg border p-3.5"
+              className="space-y-3 rounded-xl border p-4"
               style={{
-                backgroundColor: ATLAS_PALETTE.panelSurface,
-                borderColor: ATLAS_PALETTE.panelBorder,
+                backgroundColor: "rgba(212, 245, 122, 0.16)",
+                borderColor: SAGE_PALETTE.hairline,
               }}
             >
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="font-medium">Page Slice Range</span>
-                <span style={{ color: ATLAS_PALETTE.textMuted }}>
-                  {selectedRangeCount} / {limits.BYOK_MAX_PAGES_PER_SLICE} max pages per slice
+                <span className="font-semibold" style={{ color: SAGE_PALETTE.ink }}>
+                  Page Range
+                </span>
+                <span style={{ color: SAGE_PALETTE.inkMuted }}>
+                  12–14 pages at a time works best
                 </span>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <label className="mb-1 block text-[11px]" style={{ color: ATLAS_PALETTE.textMuted }}>
+                  <label className="mb-1 block text-[11px]" style={{ color: SAGE_PALETTE.inkMuted }}>
                     Start page
                   </label>
                   <input
@@ -450,17 +653,21 @@ export function PdfIngestModal({ mode, targetEntry, onClose, onSuccess }: PdfMod
                     max={totalPages}
                     value={startPage}
                     disabled={running}
-                    onChange={(e) => setStartPage(Math.max(1, Number(e.target.value) || 1))}
-                    className="w-full rounded border px-2.5 py-1.5 text-xs tabular-nums"
+                    onChange={(e) => {
+                      const v = Math.max(1, Number(e.target.value) || 1);
+                      setStartPage(v);
+                      setHasResumableState(false);
+                      resumeRef.current = null;
+                    }}
+                    className="w-full border-b bg-transparent py-1.5 text-xs tabular-nums outline-none focus:border-[#141812]"
                     style={{
-                      backgroundColor: ATLAS_PALETTE.background,
-                      borderColor: ATLAS_PALETTE.panelBorder,
-                      color: ATLAS_PALETTE.text,
+                      borderColor: SAGE_PALETTE.hairlineStrong,
+                      color: SAGE_PALETTE.ink,
                     }}
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11px]" style={{ color: ATLAS_PALETTE.textMuted }}>
+                  <label className="mb-1 block text-[11px]" style={{ color: SAGE_PALETTE.inkMuted }}>
                     End page
                   </label>
                   <input
@@ -469,58 +676,56 @@ export function PdfIngestModal({ mode, targetEntry, onClose, onSuccess }: PdfMod
                     max={totalPages}
                     value={endPage}
                     disabled={running}
-                    onChange={(e) =>
-                      setEndPage(Math.min(totalPages, Math.max(startPage, Number(e.target.value) || startPage)))
-                    }
-                    className="w-full rounded border px-2.5 py-1.5 text-xs tabular-nums"
+                    onChange={(e) => {
+                      const v = Math.min(totalPages, Math.max(startPage, Number(e.target.value) || startPage));
+                      setEndPage(v);
+                      setHasResumableState(false);
+                      resumeRef.current = null;
+                    }}
+                    className="w-full border-b bg-transparent py-1.5 text-xs tabular-nums outline-none focus:border-[#141812]"
                     style={{
-                      backgroundColor: ATLAS_PALETTE.background,
-                      borderColor: ATLAS_PALETTE.panelBorder,
-                      color: ATLAS_PALETTE.text,
+                      borderColor: SAGE_PALETTE.hairlineStrong,
+                      color: SAGE_PALETTE.ink,
                     }}
                   />
                 </div>
               </div>
 
-              {totalPages > limits.BYOK_MAX_PAGES_PER_SLICE && (
-                <p className="text-[11px] leading-relaxed" style={{ color: ATLAS_PALETTE.textMuted }}>
-                  Tip: For long textbooks ({totalPages} pp), extract one chapter at a time (up to{" "}
-                  {limits.BYOK_MAX_PAGES_PER_SLICE} digital pages or {limits.BYOK_MAX_OCR_PAGES_PER_SLICE}{" "}
-                  scanned pages) and use <strong>+ Attach PDF</strong> to merge chapters.
-                </p>
-              )}
-
-              <label className="flex cursor-pointer items-center gap-2 text-xs">
+              <label className="flex cursor-pointer items-center gap-2 text-xs" style={{ color: SAGE_PALETTE.inkSoft }}>
                 <input
                   type="checkbox"
                   checked={forceOcr}
                   disabled={running}
-                  onChange={(e) => setForceOcr(e.target.checked)}
+                  onChange={(e) => {
+                    setForceOcr(e.target.checked);
+                    setHasResumableState(false);
+                    resumeRef.current = null;
+                  }}
                 />
-                <ScanText className="h-3.5 w-3.5" style={{ color: ATLAS_PALETTE.gold }} />
-                <span>Force OCR on all pages in slice (handwritten / scanned)</span>
+                <ScanText className="h-3.5 w-3.5" style={{ color: SAGE_PALETTE.ink }} />
+                <span>Force OCR on all pages in range</span>
               </label>
             </div>
           )}
 
           {running && (
             <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-xs">
-                <span className="flex items-center gap-1.5" style={{ color: ATLAS_PALETTE.gold }}>
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  {progressText || "Processing..."}
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="flex min-w-0 items-center gap-1.5 font-medium" style={{ color: SAGE_PALETTE.ink }}>
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                  <span className="truncate">{progressText || "Processing..."}</span>
                 </span>
-                <span className="tabular-nums" style={{ color: ATLAS_PALETTE.textMuted }}>
+                <span className="shrink-0 tabular-nums" style={{ color: SAGE_PALETTE.inkMuted }}>
                   {progressPct}%
                 </span>
               </div>
               <div
                 className="h-1.5 w-full overflow-hidden rounded-full"
-                style={{ backgroundColor: ATLAS_PALETTE.panelSurface }}
+                style={{ backgroundColor: "rgba(20, 24, 18, 0.1)" }}
               >
                 <div
-                  className="h-full transition-all duration-300"
-                  style={{ width: `${progressPct}%`, backgroundColor: ATLAS_PALETTE.gold }}
+                  className="h-full rounded-full transition-all duration-300"
+                  style={{ width: `${progressPct}%`, backgroundColor: SAGE_PALETTE.ink }}
                 />
               </div>
             </div>
@@ -528,51 +733,96 @@ export function PdfIngestModal({ mode, targetEntry, onClose, onSuccess }: PdfMod
 
           {error && (
             <div
-              className="flex items-start gap-2 rounded border px-3 py-2 text-xs"
-              style={{
-                backgroundColor: ATLAS_PALETTE.coralBg,
-                borderColor: ATLAS_PALETTE.coralBorder,
-                color: ATLAS_PALETTE.coral,
-              }}
+              className="flex items-start gap-2 border-l-2 py-1 pl-3 text-xs leading-relaxed break-words"
+              style={{ borderColor: SAGE_PALETTE.error, color: SAGE_PALETTE.error }}
             >
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               <span>{error}</span>
             </div>
           )}
 
-          <div className="flex items-center justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={running}
-              className="rounded-md border px-3.5 py-2 text-xs font-medium disabled:opacity-50"
-              style={{
-                backgroundColor: ATLAS_PALETTE.panelSurface,
-                borderColor: ATLAS_PALETTE.panelBorder,
-                color: ATLAS_PALETTE.text,
-              }}
-            >
+          <div className="flex items-center justify-end gap-3 pt-2">
+            <BracketButton variant="ghost" onClick={onClose} disabled={running}>
               Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={running || inspecting || !file}
-              className="inline-flex items-center gap-1.5 rounded-md border px-4 py-2 text-xs font-semibold disabled:opacity-50"
-              style={{
-                backgroundColor: ATLAS_PALETTE.gold,
-                borderColor: ATLAS_PALETTE.gold,
-                color: "#070B16",
-              }}
-            >
+            </BracketButton>
+            <BracketButton type="submit" variant="primary" disabled={running || inspecting || !file}>
               {running
                 ? "Working..."
-                : mode === "attach"
-                  ? "Slice, Merge & Save"
-                  : "Extract & Save"}
-            </button>
+                : hasResumableState && error
+                  ? completedChunkCount > 0
+                    ? `Resume (after chunk ${completedChunkCount})`
+                    : "Retry"
+                  : mode === "attach"
+                    ? "Slice, Merge & Save"
+                    : "Extract & Save"}
+            </BracketButton>
           </div>
         </form>
       </div>
-    </div>
+    </ModalPortal>
+  );
+}
+
+interface DeleteConfirmModalProps {
+  graphTitle: string;
+  deleting?: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}
+
+export function DeleteConfirmModal({
+  graphTitle,
+  deleting = false,
+  onCancel,
+  onConfirm,
+}: DeleteConfirmModalProps) {
+  return (
+    <ModalPortal onClose={onCancel} preventClose={deleting} scrimColor="rgba(20, 24, 18, 0.48)">
+      <div
+        className="font-sage relative w-full max-w-sm rounded-2xl border p-7 shadow-2xl"
+        style={{
+          backgroundColor: "#F6FAF3",
+          borderColor: SAGE_PALETTE.hairlineStrong,
+          color: SAGE_PALETTE.ink,
+        }}
+      >
+        <button
+          type="button"
+          onClick={onCancel}
+          disabled={deleting}
+          className="absolute top-5 right-5 rounded p-1 opacity-60 hover:opacity-100 disabled:opacity-30"
+          style={{ color: SAGE_PALETTE.ink }}
+          aria-label="Close modal"
+        >
+          <X className="h-4 w-4" />
+        </button>
+
+        <h2 className="text-xl font-semibold tracking-tight">Delete graph?</h2>
+        <p className="mt-2 text-sm leading-relaxed" style={{ color: SAGE_PALETTE.inkSoft }}>
+          Remove <strong style={{ color: SAGE_PALETTE.ink }}>&ldquo;{graphTitle}&rdquo;</strong> from
+          your dashboard? Your source PDF in Google Drive will remain untouched.
+        </p>
+
+        <div className="mt-6 flex items-center justify-end gap-3">
+          <BracketButton variant="ghost" onClick={onCancel} disabled={deleting}>
+            Cancel
+          </BracketButton>
+          <button
+            type="button"
+            onClick={onConfirm}
+            disabled={deleting}
+            className="font-sage inline-flex items-center gap-2 rounded border px-4 py-2 text-xs font-semibold transition-opacity hover:opacity-90 disabled:opacity-50"
+            style={{
+              backgroundColor: SAGE_PALETTE.error,
+              borderColor: SAGE_PALETTE.error,
+              color: "#FFFFFF",
+            }}
+          >
+            {deleting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+            Delete
+          </button>
+        </div>
+      </div>
+    </ModalPortal>
   );
 }

@@ -1,13 +1,19 @@
 export const UPLOAD_LIMITS = {
-  // Digital text slicing (BYOK-only limits, buffered below 50 max)
+  // Digital text slicing (per single API request, safe under serverless timeout)
   BYOK_MAX_PAGES_PER_SLICE: 45,
   BYOK_MAX_CHARS_PER_SLICE: 140_000,  // ~35,000 tokens
 
-  // Handwritten Vision-LLM OCR limits (buffered for serverless timeout safety)
+  // Recommended auto-chunk size (strictly disjoint chunks, processed sequentially)
+  AUTO_CHUNK_MAX_PAGES: 13,
+  AUTO_CHUNK_MAX_CHARS: 42_000,       // ~10,500 tokens per /api/extract chunk
+  MAX_TOTAL_PAGES_PER_RUN: 80,        // Safety cap across all auto-chunks in one submit
+
+  // Scanned Vision-LLM OCR limits (buffered for serverless timeout safety)
   BYOK_MAX_OCR_PAGES_PER_SLICE: 25,
   MAX_OCR_BATCH_IMAGES: 2,            // Max 2 pages per POST /api/ocr call to prevent 504 timeouts
   MAX_OCR_IMAGE_KB: 600,              // Max single compressed page image (~1.2 MB per 2-page batch)
-  OCR_AUTO_DETECT_MIN_CHARS: 250,     // Flag page for OCR if text < 250 chars AND image content exists
+  OCR_AUTO_DETECT_MIN_CHARS: 80,      // Only flag image pages with < 80 chars OR < 12 words
+  OCR_AUTO_DETECT_MIN_WORDS: 12,
 
   // Transport & Merge limits
   MAX_REQUEST_BODY_MB: 3.5,           // Safe margin under Vercel Hobby 4.5 MB limit

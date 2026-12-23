@@ -17,6 +17,7 @@ import {
   getMemoryAccessToken,
   isMemoryTokenExpired,
   openGoogleFolderPicker,
+  preloadGoogleIdentity,
   readSelectedFolder,
   requestGoogleAccessToken,
   revokeGoogleAccessToken,
@@ -293,10 +294,13 @@ export function DriveProvider({ children }: { children: React.ReactNode }) {
     return () => setDriveTokenExpiredHandler(null);
   }, []);
 
-  // Hydrate Gemini key & tab-scoped OAuth session from sessionStorage on reload
+  // Hydrate Gemini key & tab-scoped OAuth session from sessionStorage on reload,
+  // and preload Google Identity Services so Sign-In popup fires synchronously on click.
   useEffect(() => {
     if (didHydrateRef.current) return;
     didHydrateRef.current = true;
+
+    void preloadGoogleIdentity();
 
     const storedKey = readSessionGeminiKey();
     if (storedKey) {
@@ -320,8 +324,10 @@ export function DriveProvider({ children }: { children: React.ReactNode }) {
   const signIn = useCallback(async () => {
     setAuthStatus("signing_in");
     setDriveError(null);
+    // Start popup request SYNCHRONOUSLY before any await so browsers never block it
+    const tokenPromise = requestGoogleAccessToken({ prompt: "" });
     try {
-      await requestGoogleAccessToken({ prompt: "" });
+      await tokenPromise;
       // Discover Drive setup BEFORE switching authStatus to signed_in so Step 2 never flashes spinning
       await discoverExistingDriveSetup();
       setAuthStatus("signed_in");
@@ -334,8 +340,10 @@ export function DriveProvider({ children }: { children: React.ReactNode }) {
   const reconnectDrive = useCallback(async () => {
     setDriveError(null);
     setBusy(true);
+    // Start popup request SYNCHRONOUSLY inside click gesture
+    const tokenPromise = requestGoogleAccessToken({ prompt: "" });
     try {
-      await requestGoogleAccessToken({ prompt: "" });
+      await tokenPromise;
       setAuthStatus("signed_in");
       setSyncStatus("idle");
 

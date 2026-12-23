@@ -123,6 +123,15 @@ export async function saveProgressMerged(
     ...local,
     updatedAt: new Date().toISOString(),
   });
+  if (process.env.NODE_ENV !== "production") {
+    console.debug("[drive-progress-sync]", {
+      progressFileId,
+      remoteCount: remote ? Object.keys(remote.concepts).length : 0,
+      localCount: Object.keys(local.concepts).length,
+      mergedCount: Object.keys(merged.concepts).length,
+      mergedUpdatedAt: merged.updatedAt,
+    });
+  }
   await updateJsonFile(progressFileId, merged);
   return merged;
 }

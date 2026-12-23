@@ -4,27 +4,33 @@ import { useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
-  Cloud,
+  ArrowRight,
+  ChevronDown,
   ExternalLink,
   FileText,
   FolderOpen,
   KeyRound,
+  Layers,
+  List,
   Loader2,
   LogOut,
   Paperclip,
   Plus,
   RefreshCw,
   Trash2,
+  User,
 } from "lucide-react";
-import { PdfIngestModal } from "@/components/dashboard/DashboardModals";
+import { DashboardDeck } from "@/components/dashboard/DashboardDeck";
+import { DeleteConfirmModal, PdfIngestModal } from "@/components/dashboard/DashboardModals";
 import {
   FolderOptionsModal,
   GeminiKeyModal,
   ReconnectDriveBanner,
 } from "@/components/drive/DriveGate";
+import { BracketButton } from "@/components/ui/BracketButton";
 import { saveReturnRoute } from "@/lib/drive/auth";
 import { useDrive } from "@/lib/drive/context";
-import { ATLAS_PALETTE } from "@/styles/atlas-tokens";
+import { SAGE_PALETTE } from "@/styles/sage-tokens";
 import type { DriveIndexGraphEntry } from "@/types/drive";
 
 export default function DashboardPage() {
@@ -44,9 +50,13 @@ export default function DashboardPage() {
     folderBusy,
   } = useDrive();
 
+  const [viewMode, setViewMode] = useState<"deck" | "list">("deck");
   const [newModalOpen, setNewModalOpen] = useState(false);
   const [folderOptionsOpen, setFolderOptionsOpen] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [attachTarget, setAttachTarget] = useState<DriveIndexGraphEntry | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<DriveIndexGraphEntry | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const graphs = useMemo(() => {
     if (!driveIndex) return [];
@@ -71,34 +81,41 @@ export default function DashboardPage() {
     setAttachTarget(entry);
   };
 
-  const handleDeleteGraph = async (entry: DriveIndexGraphEntry) => {
-    if (!driveIndex) return;
-    const ok = window.confirm(`Remove "${entry.title}" from your Star Atlas dashboard?`);
-    if (!ok) return;
+  const handleDeleteGraph = (entry: DriveIndexGraphEntry) => {
+    setDeleteTarget(entry);
+  };
 
-    const now = new Date().toISOString();
-    await saveIndexUpdate({
-      ...driveIndex,
-      updatedAt: now,
-      graphs: {
-        ...driveIndex.graphs,
-        [entry.id]: {
-          ...entry,
-          updatedAt: now,
-          deletedAt: now,
+  const confirmDeleteGraph = async () => {
+    if (!driveIndex || !deleteTarget) return;
+    setDeleting(true);
+    try {
+      const now = new Date().toISOString();
+      await saveIndexUpdate({
+        ...driveIndex,
+        updatedAt: now,
+        graphs: {
+          ...driveIndex.graphs,
+          [deleteTarget.id]: {
+            ...deleteTarget,
+            updatedAt: now,
+            deletedAt: now,
+          },
         },
-      },
-    });
+      });
+      setDeleteTarget(null);
+    } finally {
+      setDeleting(false);
+    }
   };
 
   if (hydrating) {
     return (
       <div
-        className="font-atlas-sans flex h-screen w-screen flex-col items-center justify-center gap-3"
-        style={{ backgroundColor: ATLAS_PALETTE.background, color: ATLAS_PALETTE.textMuted }}
+        className="font-sage flex h-screen w-screen flex-col items-center justify-center gap-3"
+        style={{ background: SAGE_PALETTE.backdropGradient, color: SAGE_PALETTE.inkSoft }}
       >
-        <Loader2 className="h-6 w-6 animate-spin" style={{ color: ATLAS_PALETTE.gold }} />
-        <span className="text-sm">Restoring your Google Drive session...</span>
+        <Loader2 className="h-5 w-5 animate-spin" style={{ color: SAGE_PALETTE.ink }} />
+        <span className="text-xs tracking-[0.06em] uppercase">Restoring session...</span>
       </div>
     );
   }
@@ -106,37 +123,24 @@ export default function DashboardPage() {
   if (authStatus === "signed_out" || !driveIndex) {
     return (
       <div
-        className="flex h-screen w-screen flex-col items-center justify-center p-6 text-center"
-        style={{ backgroundColor: ATLAS_PALETTE.background, color: ATLAS_PALETTE.text }}
+        className="font-sage flex h-screen w-screen flex-col items-center justify-center p-6 text-center"
+        style={{ background: SAGE_PALETTE.backdropGradient, color: SAGE_PALETTE.ink }}
       >
-        <h1 className="font-atlas-serif text-2xl font-semibold">Sign in to view your Dashboard</h1>
-        <p className="font-atlas-sans mt-2 max-w-sm text-sm" style={{ color: ATLAS_PALETTE.textMuted }}>
-          Sign in with Google to load your Drive folder and saved knowledge graphs.
+        <h1 className="text-3xl font-semibold tracking-tight">Sign in to view your graphs</h1>
+        <p className="mt-2 max-w-sm text-sm" style={{ color: SAGE_PALETTE.inkSoft }}>
+          Sign in with Google to load your Drive folder.
         </p>
-        <div className="mt-5 flex items-center gap-3">
-          <Link
+        <div className="mt-6 flex items-center gap-4">
+          <BracketButton
             href="/"
+            variant="primary"
             onClick={() => saveReturnRoute("/dashboard")}
-            className="font-atlas-sans rounded-md border px-4 py-2 text-sm font-semibold"
-            style={{
-              backgroundColor: ATLAS_PALETTE.gold,
-              borderColor: ATLAS_PALETTE.gold,
-              color: "#070B16",
-            }}
           >
             Go to Sign In
-          </Link>
-          <Link
-            href="/demo"
-            className="font-atlas-sans rounded-md border px-4 py-2 text-sm font-medium"
-            style={{
-              backgroundColor: ATLAS_PALETTE.panelSurface,
-              borderColor: ATLAS_PALETTE.panelBorder,
-              color: ATLAS_PALETTE.text,
-            }}
-          >
+          </BracketButton>
+          <BracketButton href="/demo" variant="secondary">
             Try Demo
-          </Link>
+          </BracketButton>
         </div>
       </div>
     );
@@ -144,260 +148,279 @@ export default function DashboardPage() {
 
   return (
     <div
-      className="flex h-screen w-screen flex-col overflow-hidden"
-      style={{ backgroundColor: ATLAS_PALETTE.background, color: ATLAS_PALETTE.text }}
+      className="font-sage flex h-screen w-screen flex-col overflow-hidden"
+      style={{ background: SAGE_PALETTE.backdropGradient, color: SAGE_PALETTE.ink }}
     >
-      <header
-        className="font-atlas-sans flex h-14 shrink-0 items-center justify-between gap-4 border-b px-6"
-        style={{
-          backgroundColor: ATLAS_PALETTE.topBarBg,
-          borderColor: ATLAS_PALETTE.topBarBorder,
-        }}
-      >
-        <div className="flex items-center gap-3">
-          <span className="font-atlas-serif text-lg font-semibold">Star Atlas</span>
-          <span
-            className="hidden items-center gap-1 rounded border px-2 py-0.5 text-xs sm:inline-flex"
-            style={{
-              backgroundColor: ATLAS_PALETTE.panelSurface,
-              borderColor: ATLAS_PALETTE.panelBorder,
-              color: ATLAS_PALETTE.textMuted,
-            }}
-          >
-            <Cloud className="h-3.5 w-3.5" />
-            {syncStatus === "syncing" ? "Syncing..." : "Drive Connected"}
-          </span>
+      {/* Minimal open top bar */}
+      <header className="relative z-20 flex h-16 shrink-0 items-center justify-between gap-4 px-6 sm:px-10">
+        <div className="flex items-center gap-5">
+          <Link href="/" className="flex items-center gap-2.5">
+            <span
+              aria-hidden="true"
+              className="inline-block h-2 w-2 rounded-full"
+              style={{ backgroundColor: SAGE_PALETTE.ink }}
+            />
+            <span className="text-[14px] font-semibold tracking-[-0.015em]">Star Atlas</span>
+          </Link>
+
+          <div className="hidden items-center gap-1 sm:flex" role="group" aria-label="View mode">
+            <BracketButton
+              variant={viewMode === "deck" ? "primary" : "ghost"}
+              size="sm"
+              onClick={() => setViewMode("deck")}
+            >
+              <Layers className="h-3.5 w-3.5" />
+              Deck
+            </BracketButton>
+            <BracketButton
+              variant={viewMode === "list" ? "primary" : "ghost"}
+              size="sm"
+              onClick={() => setViewMode("list")}
+            >
+              <List className="h-3.5 w-3.5" />
+              List
+            </BracketButton>
+          </div>
         </div>
 
-        <div className="flex items-center gap-2 text-xs">
-          <button
-            type="button"
-            onClick={() => setFolderOptionsOpen(true)}
-            disabled={folderBusy !== null}
-            className="hidden items-center gap-1.5 rounded border px-2.5 py-1.5 font-medium disabled:opacity-50 md:inline-flex"
-            style={{
-              backgroundColor: ATLAS_PALETTE.panelSurface,
-              borderColor: ATLAS_PALETTE.panelBorder,
-              color: ATLAS_PALETTE.textMuted,
-            }}
-            title="Switch or create a Google Drive folder"
-          >
-            {folderBusy !== null ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <FolderOpen className="h-3.5 w-3.5" />
-            )}
-            <span>Folder: {folderName || "Star Atlas"}</span>
-          </button>
-
-          <button
-            type="button"
+        <div className="relative flex items-center gap-2.5">
+          <BracketButton
+            variant={geminiApiKey ? "secondary" : "primary"}
+            size="sm"
             onClick={openKeyModal}
-            className="inline-flex items-center gap-1.5 rounded border px-2.5 py-1.5 font-medium"
-            style={{
-              backgroundColor: geminiApiKey ? ATLAS_PALETTE.goldBg : ATLAS_PALETTE.panelSurface,
-              borderColor: geminiApiKey ? ATLAS_PALETTE.goldBorder : ATLAS_PALETTE.coralBorder,
-              color: geminiApiKey ? ATLAS_PALETTE.gold : ATLAS_PALETTE.coral,
-            }}
           >
             <KeyRound className="h-3.5 w-3.5" />
-            {geminiApiKey ? "Gemini Key Ready" : "Add Gemini Key"}
-          </button>
+            <span className="hidden sm:inline">
+              {geminiApiKey ? "Key Ready" : "Add Gemini Key"}
+            </span>
+          </BracketButton>
 
-          <button
-            type="button"
-            onClick={() => void refreshIndex()}
-            disabled={busy || syncStatus === "syncing"}
-            className="inline-flex items-center gap-1.5 rounded border px-2.5 py-1.5 disabled:opacity-50"
-            style={{
-              backgroundColor: ATLAS_PALETTE.panelSurface,
-              borderColor: ATLAS_PALETTE.panelBorder,
-              color: ATLAS_PALETTE.text,
-            }}
-            title="Refresh from Google Drive"
+          <BracketButton
+            variant="secondary"
+            size="sm"
+            onClick={() => setAccountMenuOpen((o) => !o)}
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${syncStatus === "syncing" ? "animate-spin" : ""}`} />
-          </button>
+            <User className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Account</span>
+            <ChevronDown className="h-3 w-3 opacity-70" />
+          </BracketButton>
 
-          <button
-            type="button"
-            onClick={() => {
-              signOut();
-              router.push("/");
-            }}
-            className="inline-flex items-center gap-1.5 rounded border px-2.5 py-1.5"
-            style={{
-              backgroundColor: ATLAS_PALETTE.panelSurface,
-              borderColor: ATLAS_PALETTE.panelBorder,
-              color: ATLAS_PALETTE.textMuted,
-            }}
-          >
-            <LogOut className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Sign out</span>
-          </button>
+          {accountMenuOpen && (
+            <>
+              <div
+                className="fixed inset-0 z-30"
+                onClick={() => setAccountMenuOpen(false)}
+                aria-hidden="true"
+              />
+              <div
+                className="absolute top-full right-0 z-40 mt-2 w-56 rounded-xl border p-1.5 text-xs shadow-xl"
+                style={{
+                  background: "rgba(252, 254, 250, 0.96)",
+                  borderColor: SAGE_PALETTE.hairline,
+                  color: SAGE_PALETTE.ink,
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    setFolderOptionsOpen(true);
+                  }}
+                  disabled={folderBusy !== null}
+                  className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left transition-colors hover:bg-[#D4F57A]/40 disabled:opacity-50"
+                >
+                  {folderBusy !== null ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <FolderOpen className="h-3.5 w-3.5" style={{ color: SAGE_PALETTE.inkMuted }} />
+                  )}
+                  <span className="truncate">{folderName || "Star Atlas"}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    void refreshIndex();
+                  }}
+                  disabled={busy || syncStatus === "syncing"}
+                  className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left transition-colors hover:bg-[#D4F57A]/40 disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${syncStatus === "syncing" ? "animate-spin" : ""}`}
+                    style={{ color: SAGE_PALETTE.inkMuted }}
+                  />
+                  <span>Refresh</span>
+                </button>
+
+                <div
+                  className="my-1 h-px"
+                  style={{ backgroundColor: SAGE_PALETTE.hairline }}
+                />
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    signOut();
+                    router.push("/");
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left transition-colors hover:bg-[#D4F57A]/40"
+                  style={{ color: SAGE_PALETTE.inkSoft }}
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  <span>Sign out</span>
+                </button>
+              </div>
+            </>
+          )}
         </div>
       </header>
 
-      <ReconnectDriveBanner />
+      <ReconnectDriveBanner theme="sage" />
 
-      <main className="mx-auto w-full max-w-5xl flex-1 overflow-y-auto px-6 py-8">
-        <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h1 className="font-atlas-serif text-2xl font-semibold">Your Knowledge Graphs</h1>
-            <p className="font-atlas-sans mt-1 text-sm" style={{ color: ATLAS_PALETTE.textMuted }}>
-              Loaded from <code>index.json</code> in your Google Drive. Full graphs load only when
-              opened.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={handleOpenNew}
-            className="font-atlas-sans inline-flex items-center gap-2 rounded-md border px-4 py-2 text-sm font-semibold"
-            style={{
-              backgroundColor: ATLAS_PALETTE.gold,
-              borderColor: ATLAS_PALETTE.gold,
-              color: "#070B16",
-            }}
-          >
-            <Plus className="h-4 w-4" />
-            New Graph
-          </button>
-        </div>
-
-        {graphs.length === 0 ? (
-          <div
-            className="font-atlas-sans flex flex-col items-center justify-center rounded-xl border border-dashed px-6 py-16 text-center"
-            style={{
-              backgroundColor: ATLAS_PALETTE.panelBg,
-              borderColor: ATLAS_PALETTE.panelBorder,
-            }}
-          >
-            <FileText className="mb-3 h-8 w-8 opacity-60" style={{ color: ATLAS_PALETTE.gold }} />
-            <h2 className="font-atlas-serif text-lg font-semibold">No graphs yet</h2>
-            <p className="mt-1 max-w-sm text-sm" style={{ color: ATLAS_PALETTE.textMuted }}>
-              Upload a digital PDF or handwritten notes to build your first 3D prerequisite tower.
-            </p>
-            <button
-              type="button"
-              onClick={handleOpenNew}
-              className="mt-5 inline-flex items-center gap-2 rounded-md border px-4 py-2 text-sm font-semibold"
-              style={{
-                backgroundColor: ATLAS_PALETTE.goldBg,
-                borderColor: ATLAS_PALETTE.gold,
-                color: ATLAS_PALETTE.gold,
-              }}
-            >
-              <Plus className="h-4 w-4" />
-              New Graph
-            </button>
-          </div>
+      <main className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        {viewMode === "deck" ? (
+          <>
+            <div className="pointer-events-none relative z-10 px-6 pt-2 text-center sm:px-10">
+              <h1
+                className="text-2xl font-semibold tracking-[-0.025em] sm:text-3xl"
+                style={{ color: SAGE_PALETTE.ink }}
+              >
+                Your graphs
+              </h1>
+            </div>
+            <div className="min-h-0 flex-1">
+              <DashboardDeck
+                graphs={graphs}
+                onOpenGraph={(id) => router.push(`/atlas/${encodeURIComponent(id)}`)}
+                onAttachPdf={handleOpenAttach}
+                onDeleteGraph={(entry) => void handleDeleteGraph(entry)}
+                onCreateNew={handleOpenNew}
+              />
+            </div>
+          </>
         ) : (
-          <div className="grid gap-4 sm:grid-cols-2">
-            {graphs.map((entry) => {
-              const pct =
-                entry.nodeCount > 0
-                  ? Math.round((entry.understoodCount / entry.nodeCount) * 100)
-                  : 0;
-              return (
-                <article
-                  key={entry.id}
-                  className="font-atlas-sans flex flex-col justify-between gap-4 rounded-xl border p-5"
-                  style={{
-                    backgroundColor: ATLAS_PALETTE.panelBg,
-                    borderColor: ATLAS_PALETTE.panelBorder,
-                  }}
-                >
-                  <div className="space-y-3">
-                    <div className="flex items-start justify-between gap-2">
-                      <h2 className="font-atlas-serif text-lg font-semibold leading-snug">
-                        {entry.title}
-                      </h2>
-                      <button
-                        type="button"
-                        onClick={() => void handleDeleteGraph(entry)}
-                        className="rounded p-1 opacity-55 hover:opacity-100"
-                        style={{ color: ATLAS_PALETTE.textMuted }}
-                        title="Remove from dashboard"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </div>
+          <div
+            data-scrollable="true"
+            className="mx-auto h-full w-full max-w-4xl overflow-y-auto px-6 py-8 sm:px-10"
+          >
+            <div className="mb-8 flex flex-wrap items-center justify-between gap-4">
+              <h1 className="text-3xl font-semibold tracking-tight">Your graphs</h1>
+              <BracketButton variant="primary" size="sm" onClick={handleOpenNew}>
+                <Plus className="h-3.5 w-3.5" />
+                New Graph
+              </BracketButton>
+            </div>
 
-                    <div className="flex flex-wrap items-center gap-2 text-xs" style={{ color: ATLAS_PALETTE.textMuted }}>
-                      <span className="tabular-nums">{entry.nodeCount} concepts</span>
-                      <span>·</span>
-                      <span className="tabular-nums" style={{ color: ATLAS_PALETTE.gold }}>
-                        {entry.understoodCount} understood ({pct}%)
-                      </span>
-                      <span>·</span>
-                      <span>Updated {new Date(entry.updatedAt).toLocaleDateString()}</span>
-                    </div>
-
+            {graphs.length === 0 ? (
+              <div className="py-16 text-center">
+                <p className="text-sm" style={{ color: SAGE_PALETTE.inkSoft }}>
+                  No graphs yet.
+                </p>
+                <div className="mt-5">
+                  <BracketButton variant="primary" onClick={handleOpenNew}>
+                    <Plus className="h-4 w-4" />
+                    Create a new graph
+                  </BracketButton>
+                </div>
+              </div>
+            ) : (
+              <div
+                className="divide-y border-t border-b"
+                style={{ borderColor: SAGE_PALETTE.hairline }}
+              >
+                {graphs.map((entry) => {
+                  const pct =
+                    entry.nodeCount > 0
+                      ? Math.round((entry.understoodCount / entry.nodeCount) * 100)
+                      : 0;
+                  return (
                     <div
-                      className="h-1.5 w-full overflow-hidden rounded-full"
-                      style={{ backgroundColor: ATLAS_PALETTE.panelSurface }}
+                      key={entry.id}
+                      className="flex flex-wrap items-center justify-between gap-4 py-5"
                     >
-                      <div
-                        className="h-full transition-all"
-                        style={{ width: `${pct}%`, backgroundColor: ATLAS_PALETTE.gold }}
-                      />
-                    </div>
-
-                    {entry.sourcePdfs.length > 0 && (
-                      <div className="flex flex-wrap gap-1.5">
-                        {entry.sourcePdfs.map((pdf) => (
-                          <span
-                            key={pdf.sourceId}
-                            className="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px]"
-                            style={{
-                              backgroundColor: ATLAS_PALETTE.panelSurface,
-                              borderColor: ATLAS_PALETTE.panelBorder,
-                              color: ATLAS_PALETTE.textMuted,
-                            }}
-                          >
-                            <FileText className="h-3 w-3 shrink-0" />
-                            <span className="max-w-[160px] truncate">{pdf.fileName}</span>
-                            {pdf.pageRange && (
-                              <span>
-                                p.{pdf.pageRange.startPage}–{pdf.pageRange.endPage}
-                              </span>
-                            )}
-                          </span>
-                        ))}
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <h2 className="truncate text-lg font-semibold tracking-tight">
+                          {entry.title}
+                        </h2>
+                        <div
+                          className="flex items-center gap-3 text-xs tabular-nums"
+                          style={{ color: SAGE_PALETTE.inkMuted }}
+                        >
+                          <span>{entry.nodeCount} concepts</span>
+                          <span>·</span>
+                          <span>{pct}% understood</span>
+                        </div>
+                        <div
+                          className="h-1 w-48 max-w-full overflow-hidden rounded-full"
+                          style={{ backgroundColor: "rgba(20, 24, 18, 0.08)" }}
+                        >
+                          <div
+                            className="h-full rounded-full"
+                            style={{ width: `${pct}%`, backgroundColor: SAGE_PALETTE.ink }}
+                          />
+                        </div>
+                        {entry.sourcePdfs.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 pt-1">
+                            {entry.sourcePdfs.map((pdf) => (
+                              <a
+                                key={pdf.sourceId}
+                                href={`https://drive.google.com/file/d/${encodeURIComponent(
+                                  pdf.driveFileId
+                                )}/view`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 rounded-full border border-white/80 bg-white/55 px-2 py-0.5 text-[11px] hover:bg-[#D4F57A]/60"
+                                style={{ color: SAGE_PALETTE.inkSoft }}
+                              >
+                                <FileText className="h-3 w-3 shrink-0" />
+                                <span className="max-w-[140px] truncate">{pdf.fileName}</span>
+                                {pdf.pageRange && (
+                                  <span className="tabular-nums opacity-70">
+                                    p.{pdf.pageRange.startPage}–{pdf.pageRange.endPage}
+                                  </span>
+                                )}
+                                <ExternalLink className="h-2.5 w-2.5 shrink-0 opacity-60" />
+                              </a>
+                            ))}
+                          </div>
+                        )}
                       </div>
-                    )}
-                  </div>
 
-                  <div className="flex items-center gap-2 pt-1">
-                    <Link
-                      href={`/atlas/${encodeURIComponent(entry.id)}`}
-                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-md border px-3 py-2 text-xs font-semibold"
-                      style={{
-                        backgroundColor: ATLAS_PALETTE.gold,
-                        borderColor: ATLAS_PALETTE.gold,
-                        color: "#070B16",
-                      }}
-                    >
-                      <ExternalLink className="h-3.5 w-3.5" />
-                      Open Atlas
-                    </Link>
-                    <button
-                      type="button"
-                      onClick={() => handleOpenAttach(entry)}
-                      className="inline-flex items-center gap-1.5 rounded-md border px-3 py-2 text-xs font-medium"
-                      style={{
-                        backgroundColor: ATLAS_PALETTE.panelSurface,
-                        borderColor: ATLAS_PALETTE.panelBorder,
-                        color: ATLAS_PALETTE.text,
-                      }}
-                    >
-                      <Paperclip className="h-3.5 w-3.5" />
-                      Attach PDF
-                    </button>
-                  </div>
-                </article>
-              );
-            })}
+                      <div className="flex items-center gap-2.5">
+                        <BracketButton
+                          href={`/atlas/${encodeURIComponent(entry.id)}`}
+                          variant="primary"
+                          size="sm"
+                        >
+                          Open
+                          <ArrowRight className="h-3.5 w-3.5" />
+                        </BracketButton>
+                        <BracketButton
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => handleOpenAttach(entry)}
+                        >
+                          <Paperclip className="h-3.5 w-3.5" />
+                          Attach PDF
+                        </BracketButton>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteGraph(entry)}
+                          className="rounded p-2 opacity-50 transition-opacity hover:opacity-100"
+                          style={{ color: SAGE_PALETTE.ink }}
+                          title="Delete graph"
+                          aria-label={`Delete ${entry.title}`}
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
       </main>
@@ -422,12 +445,22 @@ export default function DashboardPage() {
         />
       )}
 
+      {deleteTarget && (
+        <DeleteConfirmModal
+          graphTitle={deleteTarget.title}
+          deleting={deleting}
+          onCancel={() => setDeleteTarget(null)}
+          onConfirm={() => void confirmDeleteGraph()}
+        />
+      )}
+
       <FolderOptionsModal
         open={folderOptionsOpen}
         onClose={() => setFolderOptionsOpen(false)}
+        theme="sage"
       />
 
-      <GeminiKeyModal />
+      <GeminiKeyModal theme="sage" />
     </div>
   );
 }

@@ -88,7 +88,10 @@ export async function POST(req: NextRequest) {
     if (plan) {
       cached = true;
     } else {
-      plan = await generateMergePlan(graphs, mode, userApiKey);
+      const chunkLabel = `${mode}:${graphs
+        .map((g) => (g.pageRange ? `p.${g.pageRange.startPage}-${g.pageRange.endPage}` : "existing"))
+        .join("+")}`;
+      plan = await generateMergePlan(graphs, mode, userApiKey, chunkLabel);
       await saveCachedMergePlan(cacheKey, plan);
     }
 
@@ -109,14 +112,29 @@ export async function POST(req: NextRequest) {
     }
     if (error instanceof GeminiApiError) {
       return NextResponse.json(
-        { error: error.message, retryable: error.retryable },
+        {
+          code: `GEMINI_${error.status}`,
+          error: error.message,
+          retryable: error.retryable,
+        },
         { status: error.status }
       );
     }
-    console.error("[api/merge] Unexpected error:", error);
+    const detail = error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300);
+    const code =
+      error instanceof SyntaxError
+        ? "INVALID_MERGE_JSON"
+        : error?.constructor?.name === "ZodError"
+          ? "MERGE_SCHEMA_MISMATCH"
+          : "MERGE_ERROR";
+    console.error(`[api/merge] ${code}:`, error);
     return NextResponse.json(
-      { error: "Failed to merge graphs. Please retry.", retryable: true },
-      { status: 500 }
+      {
+        code,
+        error: `Merge error (${code}): ${detail}`,
+        retryable: code === "INVALID_MERGE_JSON" || code === "MERGE_SCHEMA_MISMATCH",
+      },
+      { status: code === "MERGE_ERROR" ? 500 : 502 }
     );
   }
 }

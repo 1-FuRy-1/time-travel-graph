@@ -327,112 +327,197 @@ export class DriveAuthError extends Error {
   }
 }
 
+// --- Preloaded synchronous GIS token client (prevents browser popup blockers) ---
+
+let cachedTokenClient: GisTokenClient | null = null;
+let cachedTokenClientId: string | null = null;
+let pendingTokenResolve: ((value: { accessToken: string; expiresIn: number }) => void) | null = null;
+let pendingTokenReject: ((reason: Error) => void) | null = null;
+
+function initCachedTokenClient(clientId: string): GisTokenClient | null {
+  const oauth2 = window.google?.accounts?.oauth2;
+  if (!oauth2) return null;
+  if (cachedTokenClient && cachedTokenClientId === clientId) {
+    return cachedTokenClient;
+  }
+
+  cachedTokenClientId = clientId;
+  cachedTokenClient = oauth2.initTokenClient({
+    client_id: clientId,
+    scope: DRIVE_SCOPE,
+    callback: (response) => {
+      const resolve = pendingTokenResolve;
+      const reject = pendingTokenReject;
+      pendingTokenResolve = null;
+      pendingTokenReject = null;
+
+      if (response.error) {
+        if (response.error === "access_denied") {
+          reject?.(
+            new DriveAuthError(
+              "PERMISSION_DENIED",
+              "Google Drive access was denied. Please allow Drive file access to continue."
+            )
+          );
+          return;
+        }
+        reject?.(
+          new DriveAuthError(
+            "SIGN_IN_CANCELLED",
+            response.error_description || "Google Sign-In was cancelled."
+          )
+        );
+        return;
+      }
+
+      const token = response.access_token;
+      if (!token) {
+        reject?.(new DriveAuthError("SIGN_IN_CANCELLED", "No access token returned by Google."));
+        return;
+      }
+
+      const scopeGranted = oauth2.hasGrantedAllScopes
+        ? oauth2.hasGrantedAllScopes(response, DRIVE_SCOPE)
+        : (response.scope ?? "").includes("drive.file");
+
+      if (!scopeGranted) {
+        reject?.(
+          new DriveAuthError(
+            "SCOPE_NOT_GRANTED",
+            "Star Atlas requires the Google Drive file permission (drive.file) checkbox to save your graphs."
+          )
+        );
+        return;
+      }
+
+      const parsedExpires = Number(response.expires_in);
+      const expiresIn = Number.isFinite(parsedExpires) && parsedExpires > 0 ? parsedExpires : 3600;
+      setMemoryAccessToken(token, expiresIn);
+      resolve?.({ accessToken: token, expiresIn });
+    },
+    error_callback: (error) => {
+      const reject = pendingTokenReject;
+      pendingTokenResolve = null;
+      pendingTokenReject = null;
+
+      if (error.type === "popup_failed_to_open") {
+        reject?.(
+          new DriveAuthError(
+            "POPUP_BLOCKED",
+            "Sign-in popup was blocked by your browser. Allow popups for this site and try again."
+          )
+        );
+        return;
+      }
+      if (error.type === "popup_closed") {
+        reject?.(
+          new DriveAuthError(
+            "SIGN_IN_CANCELLED",
+            "Sign-in window was closed before completing authorization."
+          )
+        );
+        return;
+      }
+      reject?.(
+        new DriveAuthError(
+          "UNKNOWN",
+          error.message || "Google Sign-In encountered an unexpected error."
+        )
+      );
+    },
+  });
+
+  return cachedTokenClient;
+}
+
 /**
- * Opens the Google OAuth popup (must be called directly from a user click gesture).
- * Requests strictly `https://www.googleapis.com/auth/drive.file` scope.
- * Never persists the access token outside JS memory.
+ * Preloads Google Identity Services and pre-initializes the token client ahead of user clicks
+ * so `requestGoogleAccessToken()` can trigger the popup synchronously inside the click gesture.
  */
-export async function requestGoogleAccessToken(
+export function preloadGoogleIdentity(): Promise<void> {
+  if (typeof window === "undefined") return Promise.resolve();
+  const env = getGoogleEnvConfig();
+  if (!env.clientId) return Promise.resolve();
+
+  return ensureGisLoaded()
+    .then(() => {
+      initCachedTokenClient(env.clientId);
+    })
+    .catch(() => {
+      // Errors surface gracefully if the user actually clicks Sign In
+    });
+}
+
+/**
+ * Opens the Google OAuth popup synchronously inside a user click gesture when GIS is preloaded,
+ * avoiding browser popup blockers caused by an async `await` before `requestAccessToken()`.
+ * Requests strictly `https://www.googleapis.com/auth/drive.file` scope.
+ */
+export function requestGoogleAccessToken(
   options: { prompt?: "consent" | "select_account" | "" } = {}
 ): Promise<{ accessToken: string; expiresIn: number }> {
   const env = getGoogleEnvConfig();
   if (!env.clientId) {
-    throw new DriveAuthError(
-      "UNKNOWN",
-      "Missing NEXT_PUBLIC_GOOGLE_CLIENT_ID. Configure .env.local to enable Google Sign-In."
+    return Promise.reject(
+      new DriveAuthError(
+        "UNKNOWN",
+        "Missing NEXT_PUBLIC_GOOGLE_CLIENT_ID. Configure .env.local to enable Google Sign-In."
+      )
     );
   }
 
-  try {
-    await ensureGisLoaded();
-  } catch (err) {
-    throw new DriveAuthError(
-      "NETWORK_ERROR",
-      err instanceof Error ? err.message : "Could not load Google Sign-In script."
-    );
+  // Fast synchronous path: GIS already preloaded -> call requestAccessToken directly inside click
+  const readyClient = initCachedTokenClient(env.clientId);
+  if (readyClient) {
+    return new Promise<{ accessToken: string; expiresIn: number }>((resolve, reject) => {
+      pendingTokenResolve = resolve;
+      pendingTokenReject = reject;
+      try {
+        readyClient.requestAccessToken({ prompt: options.prompt ?? "" });
+      } catch (err) {
+        pendingTokenResolve = null;
+        pendingTokenReject = null;
+        reject(
+          new DriveAuthError(
+            "POPUP_BLOCKED",
+            err instanceof Error ? err.message : "Could not open Google Sign-In popup."
+          )
+        );
+      }
+    });
   }
 
-  const oauth2 = window.google!.accounts!.oauth2!;
-
-  return new Promise<{ accessToken: string; expiresIn: number }>((resolve, reject) => {
-    const client = oauth2.initTokenClient({
-      client_id: env.clientId,
-      scope: DRIVE_SCOPE,
-      callback: (response) => {
-        if (response.error) {
-          if (response.error === "access_denied") {
-            reject(
-              new DriveAuthError(
-                "PERMISSION_DENIED",
-                "Google Drive access was denied. Please allow Drive file access to continue."
-              )
-            );
-            return;
-          }
-          reject(
-            new DriveAuthError(
-              "SIGN_IN_CANCELLED",
-              response.error_description || "Google Sign-In was cancelled."
-            )
-          );
-          return;
-        }
-
-        const token = response.access_token;
-        if (!token) {
-          reject(new DriveAuthError("SIGN_IN_CANCELLED", "No access token returned by Google."));
-          return;
-        }
-
-        const scopeGranted = oauth2.hasGrantedAllScopes
-          ? oauth2.hasGrantedAllScopes(response, DRIVE_SCOPE)
-          : (response.scope ?? "").includes("drive.file");
-
-        if (!scopeGranted) {
-          reject(
-            new DriveAuthError(
-              "SCOPE_NOT_GRANTED",
-              "Star Atlas requires the Google Drive file permission (drive.file) checkbox to save your graphs."
-            )
-          );
-          return;
-        }
-
-        const parsedExpires = Number(response.expires_in);
-        const expiresIn = Number.isFinite(parsedExpires) && parsedExpires > 0 ? parsedExpires : 3600;
-        setMemoryAccessToken(token, expiresIn);
-        resolve({ accessToken: token, expiresIn });
-      },
-      error_callback: (error) => {
-        if (error.type === "popup_failed_to_open") {
+  // Fallback if user clicked before preload finished: load script and initialize cleanly
+  return ensureGisLoaded()
+    .then(() => {
+      const client = initCachedTokenClient(env.clientId);
+      if (!client) {
+        throw new DriveAuthError("NETWORK_ERROR", "Google Sign-In failed to initialize.");
+      }
+      return new Promise<{ accessToken: string; expiresIn: number }>((resolve, reject) => {
+        pendingTokenResolve = resolve;
+        pendingTokenReject = reject;
+        try {
+          client.requestAccessToken({ prompt: options.prompt ?? "" });
+        } catch {
+          pendingTokenResolve = null;
+          pendingTokenReject = null;
           reject(
             new DriveAuthError(
               "POPUP_BLOCKED",
-              "Sign-in popup was blocked by your browser. Allow popups for this site and try again."
+              "Google Sign-In popup was blocked because the Google script was still loading. Click Sign in with Google again."
             )
           );
-          return;
         }
-        if (error.type === "popup_closed") {
-          reject(
-            new DriveAuthError(
-              "SIGN_IN_CANCELLED",
-              "Sign-in window was closed before completing authorization."
-            )
-          );
-          return;
-        }
-        reject(
-          new DriveAuthError(
-            "UNKNOWN",
-            error.message || "Google Sign-In encountered an unexpected error."
-          )
-        );
-      },
+      });
+    })
+    .catch((err) => {
+      if (err instanceof DriveAuthError) throw err;
+      throw new DriveAuthError(
+        "NETWORK_ERROR",
+        err instanceof Error ? err.message : "Could not load Google Sign-In script."
+      );
     });
-
-    client.requestAccessToken({ prompt: options.prompt ?? "" });
-  });
 }
 
 export function revokeGoogleAccessToken(token: string | null): void {

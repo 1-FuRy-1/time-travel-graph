@@ -133,14 +133,29 @@ export async function POST(req: NextRequest) {
     }
     if (error instanceof GeminiApiError) {
       return NextResponse.json(
-        { error: error.message, retryable: error.retryable },
+        {
+          code: `GEMINI_${error.status}`,
+          error: error.message,
+          retryable: error.retryable,
+        },
         { status: error.status }
       );
     }
-    console.error("[api/ocr] Unexpected error:", error);
+    const detail = error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300);
+    const code =
+      error instanceof SyntaxError
+        ? "INVALID_OCR_JSON"
+        : error?.constructor?.name === "ZodError"
+          ? "OCR_SCHEMA_MISMATCH"
+          : "OCR_ERROR";
+    console.error(`[api/ocr] ${code}:`, error);
     return NextResponse.json(
-      { error: "Failed to transcribe pages. Please retry.", retryable: true },
-      { status: 500 }
+      {
+        code,
+        error: `OCR error (${code}): ${detail}`,
+        retryable: code === "INVALID_OCR_JSON" || code === "OCR_SCHEMA_MISMATCH",
+      },
+      { status: code === "OCR_ERROR" ? 500 : 502 }
     );
   }
 }

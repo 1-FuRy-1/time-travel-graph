@@ -39,3 +39,9 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# local runtime caches (auto-created by src/lib/storage.ts)
+/data/
+
+# ad-hoc verification scripts
+verify-*.ts

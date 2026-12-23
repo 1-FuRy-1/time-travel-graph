@@ -1,0 +1,290 @@
+{
+  "id": "sample-11",
+  "title": "Attention Core (11 concepts)",
+  "contentHash": "sample-40-fixture-v1",
+  "pageRange": {
+    "startPage": 1,
+    "endPage": 18,
+    "totalDocumentPages": 18
+  },
+  "isDemo": true,
+  "createdAt": "2026-12-21T00:00:00.000Z",
+  "chunks": [
+    {
+      "id": "chunk-0",
+      "index": 0,
+      "sectionTitle": "Vectors & Inner Products",
+      "pageNumber": 1,
+      "content": "A vector represents magnitude and direction in $\\mathbb{R}^d$. The dot product $\\mathbf{a} \\cdot \\mathbf{b} = \\sum_i a_i b_i$ quantifies directional alignment."
+    },
+    {
+      "id": "chunk-1",
+      "index": 1,
+      "sectionTitle": "Matrix Operations",
+      "pageNumber": 2,
+      "content": "Linear layers multiply input vectors by learned weight matrices $W \\in \\mathbb{R}^{m \\times n}$ to project features into new subspaces."
+    },
+    {
+      "id": "chunk-2",
+      "index": 2,
+      "sectionTitle": "Probability & Distributions",
+      "pageNumber": 3,
+      "content": "A categorical distribution assigns probabilities $p_i \\ge 0$ summing to $1$. Softmax maps arbitrary logits to a valid probability distribution."
+    },
+    {
+      "id": "chunk-3",
+      "index": 3,
+      "sectionTitle": "Entropy & Cross-Entropy",
+      "pageNumber": 4,
+      "content": "Cross-entropy loss $L = -\\sum_i y_i \\log \\hat{p}_i$ measures how well predicted token probabilities match the true distribution."
+    },
+    {
+      "id": "chunk-4",
+      "index": 4,
+      "sectionTitle": "Calculus & Gradients",
+      "pageNumber": 5,
+      "content": "Backpropagation applies the chain rule across computation graphs to compute $\\nabla_\\theta L$ for every trainable parameter."
+    },
+    {
+      "id": "chunk-8",
+      "index": 8,
+      "sectionTitle": "Queries, Keys & Values",
+      "pageNumber": 9,
+      "content": "Each token representation is linearly projected into Query ($Q$), Key ($K$), and Value ($V$) vectors using separate weight matrices."
+    },
+    {
+      "id": "chunk-9",
+      "index": 9,
+      "sectionTitle": "Scaled Dot-Product Attention",
+      "pageNumber": 10,
+      "content": "Attention scores are computed as $\\text{Attention}(Q,K,V)=\\text{softmax}\\left(\\frac{QK^\\top}{\\sqrt{d_k}}\\right)V$. Scaling by $1/\\sqrt{d_k}$ keeps softmax gradients healthy."
+    },
+    {
+      "id": "chunk-11",
+      "index": 11,
+      "sectionTitle": "Multi-Head Attention",
+      "pageNumber": 12,
+      "content": "Multiple attention heads run in parallel subspaces, letting the model track syntax, coreference, and locality simultaneously."
+    }
+  ],
+  "graph": {
+    "nodes": [
+      {
+        "id": "dot-product",
+        "label": "Dot Product",
+        "shortSummary": "Multiplies matching vector components and sums them to measure similarity.",
+        "difficulty": "beginner",
+        "origin": "external",
+        "wikiQuery": "Dot product",
+        "depth": 0,
+        "sourceChunkIds": [
+          "chunk-0",
+          "chunk-9"
+        ]
+      },
+      {
+        "id": "matrix-multiplication",
+        "label": "Matrix Multiplication",
+        "shortSummary": "Combines linear transformations by taking row-column inner products.",
+        "difficulty": "beginner",
+        "origin": "external",
+        "wikiQuery": "Matrix multiplication",
+        "depth": 0,
+        "sourceChunkIds": [
+          "chunk-1"
+        ]
+      },
+      {
+        "id": "chain-rule",
+        "label": "Chain Rule",
+        "shortSummary": "Calculus rule for differentiating compositions of functions.",
+        "difficulty": "beginner",
+        "origin": "external",
+        "wikiQuery": "Chain rule",
+        "depth": 0,
+        "sourceChunkIds": [
+          "chunk-4"
+        ]
+      },
+      {
+        "id": "probability-distribution",
+        "label": "Probability Distribution",
+        "shortSummary": "Assigns non-negative likelihoods summing to one over outcomes.",
+        "difficulty": "beginner",
+        "origin": "external",
+        "wikiQuery": "Probability distribution",
+        "depth": 0,
+        "sourceChunkIds": [
+          "chunk-2"
+        ]
+      },
+      {
+        "id": "logarithm",
+        "label": "Natural Logarithm",
+        "shortSummary": "Inverse of the exponential function, used in information-theoretic losses.",
+        "difficulty": "beginner",
+        "origin": "external",
+        "wikiQuery": "Natural logarithm",
+        "depth": 0,
+        "sourceChunkIds": [
+          "chunk-3"
+        ]
+      },
+      {
+        "id": "vector-space",
+        "label": "Vector Space",
+        "shortSummary": "Collection of vectors closed under addition and scalar multiplication.",
+        "difficulty": "beginner",
+        "origin": "in_document",
+        "depth": 0,
+        "sourceChunkIds": [
+          "chunk-0"
+        ]
+      },
+      {
+        "id": "linear-projection",
+        "label": "Linear Projection",
+        "shortSummary": "Maps vectors into a new coordinate space via $Wx + b$.",
+        "difficulty": "beginner",
+        "origin": "in_document",
+        "depth": 1,
+        "sourceChunkIds": [
+          "chunk-1",
+          "chunk-8"
+        ]
+      },
+      {
+        "id": "cosine-similarity",
+        "label": "Cosine Similarity",
+        "shortSummary": "Normalized dot product measuring the angle between two vectors.",
+        "difficulty": "beginner",
+        "origin": "in_document",
+        "depth": 1,
+        "sourceChunkIds": [
+          "chunk-0"
+        ]
+      },
+      {
+        "id": "softmax",
+        "label": "Softmax Function",
+        "shortSummary": "Exponentiates and normalizes logits into probabilities summing to 1.",
+        "difficulty": "beginner",
+        "origin": "in_document",
+        "depth": 1,
+        "sourceChunkIds": [
+          "chunk-2",
+          "chunk-9"
+        ]
+      },
+      {
+        "id": "scaled-dot-product-attention",
+        "label": "Scaled Dot-Product Attention",
+        "shortSummary": "Computes $\\text{softmax}(QK^\\top / \\sqrt{d_k})V$ across token pairs.",
+        "difficulty": "intermediate",
+        "origin": "in_document",
+        "depth": 4,
+        "sourceChunkIds": [
+          "chunk-9"
+        ]
+      },
+      {
+        "id": "multi-head-attention",
+        "label": "Multi-Head Attention",
+        "shortSummary": "Runs parallel attention heads and concatenates their outputs.",
+        "difficulty": "advanced",
+        "origin": "in_document",
+        "depth": 6,
+        "sourceChunkIds": [
+          "chunk-11"
+        ]
+      }
+    ],
+    "edges": [
+      {
+        "id": "e-0",
+        "source": "vector-space",
+        "target": "linear-projection",
+        "weight": 0.8,
+        "reason": "Linear projections map vectors between spaces."
+      },
+      {
+        "id": "e-1",
+        "source": "matrix-multiplication",
+        "target": "linear-projection",
+        "weight": 0.95,
+        "reason": "Linear projection is computed via matrix multiplication."
+      },
+      {
+        "id": "e-2",
+        "source": "dot-product",
+        "target": "cosine-similarity",
+        "weight": 0.9,
+        "reason": "Cosine similarity normalizes the dot product."
+      },
+      {
+        "id": "e-3",
+        "source": "vector-space",
+        "target": "cosine-similarity",
+        "weight": 0.65,
+        "reason": "Vectors provide the geometric norm."
+      },
+      {
+        "id": "e-4",
+        "source": "probability-distribution",
+        "target": "softmax",
+        "weight": 0.95,
+        "reason": "Softmax produces a categorical probability distribution."
+      },
+      {
+        "id": "e-28",
+        "source": "dot-product",
+        "target": "scaled-dot-product-attention",
+        "weight": 0.95,
+        "reason": "Similarity scores use scaled dot products."
+      },
+      {
+        "id": "e-29",
+        "source": "softmax",
+        "target": "scaled-dot-product-attention",
+        "weight": 0.95,
+        "reason": "Softmax turns scores into attention weights."
+      }
+    ]
+  },
+  "explanationCache": {
+    "scaled-dot-product-attention::dot-product,softmax": {
+      "targetNodeId": "scaled-dot-product-attention",
+      "targetLabel": "Scaled Dot-Product Attention",
+      "origin": "in_document",
+      "explanation": "Given a Query vector $Q$ asking what to look for, Key vectors $K$ advertising what each token contains, and Value vectors $V$ holding the actual information, we score every token pair using the **dot product** $QK^\\top$. Dividing by $\\sqrt{d_k}$ prevents large dot products from pushing **softmax** into flat regions with tiny gradients:\n\n$$\\text{Attention}(Q, K, V) = \\text{softmax}\\left(\\frac{QK^\\top}{\\sqrt{d_k}}\\right) V$$\n\nThe resulting weights sum to $1$ and produce a context-aware blend of the Value vectors for every token in parallel.",
+      "analogy": "Think of searching a library catalog: your question is the Query, each book's spine tag is a Key, and the pages inside are the Value. You compare tags to your question, split 100% of your reading time proportionally across the best matches, and blend what you learn.",
+      "knownPrereqsUsed": [
+        "Dot Product",
+        "Softmax Function"
+      ],
+      "missingPrereqsFlagged": [
+        {
+          "id": "qkv-projections",
+          "label": "Q, K, V Projections",
+          "reason": "Explains how input token vectors are split into separate Query, Key, and Value matrices."
+        },
+        {
+          "id": "positional-encoding",
+          "label": "Positional Encoding",
+          "reason": "Shows how attention learns token order since the dot product itself is order-agnostic."
+        }
+      ],
+      "sourceChunks": [
+        {
+          "id": "chunk-9",
+          "index": 9,
+          "sectionTitle": "Scaled Dot-Product Attention",
+          "pageNumber": 10,
+          "content": "Attention scores are computed as $\\text{Attention}(Q,K,V)=\\text{softmax}\\left(\\frac{QK^\\top}{\\sqrt{d_k}}\\right)V$. Scaling by $1/\\sqrt{d_k}$ keeps softmax gradients healthy."
+        }
+      ],
+      "externalReference": null,
+      "cached": true
+    }
+  }
+}

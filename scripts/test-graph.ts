@@ -14,6 +14,7 @@ import {
   prefixSliceGraph,
 } from "../src/lib/graph";
 import { sanitizeExplanationText } from "../src/lib/math-render";
+import { splitPagesIntoChunks } from "../src/lib/pdf-client";
 import type {
   DriveExplanationsFile,
   DriveIndex,
@@ -515,12 +516,51 @@ function testExplanationSanitizer(): void {
   assert.ok(clean.includes("$x_i + y_j = 1$"), "Should preserve KaTeX subscripts");
 }
 
+function testPdfAutoChunkingDisjoint(): void {
+  const pages30 = Array.from({ length: 30 }, (_, i) => ({
+    pageNumber: i + 1,
+    text: `Page ${i + 1} content`,
+    usedOcr: false,
+    charCount: 1000,
+  }));
+  const chunks = splitPagesIntoChunks(pages30, 13, 42_000);
+  assert.equal(chunks.length, 3, "30 pages should split into 3 chunks");
+  assert.deepEqual(
+    chunks.map((c) => [c.startPage, c.endPage]),
+    [
+      [1, 13],
+      [14, 26],
+      [27, 30],
+    ],
+    "Chunks must be strictly disjoint with no overlapping boundary page"
+  );
+
+  // Respect char limit too (10k chars/page with 25k limit -> max 2 pages/chunk)
+  const heavyPages = Array.from({ length: 5 }, (_, i) => ({
+    pageNumber: i + 1,
+    text: "x".repeat(10_000),
+    usedOcr: false,
+    charCount: 10_000,
+  }));
+  const charChunks = splitPagesIntoChunks(heavyPages, 13, 25_000);
+  assert.deepEqual(
+    charChunks.map((c) => [c.startPage, c.endPage]),
+    [
+      [1, 2],
+      [3, 4],
+      [5, 5],
+    ],
+    "Chunks must split when character limit would be exceeded"
+  );
+}
+
 try {
   testCyclicGraph();
   testApplyMergePlan();
   testAttachMergePreservesExistingIdsAndRedirects();
   testTimestampedProgressAndDriveMerges();
   testExplanationSanitizer();
+  testPdfAutoChunkingDisjoint();
   console.log("ALL GRAPH & DRIVE MERGE TESTS PASSED");
   process.exit(0);
 } catch (error) {

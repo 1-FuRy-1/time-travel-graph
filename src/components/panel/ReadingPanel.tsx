@@ -1,8 +1,8 @@
 "use client";
 
 import { useMemo } from "react";
-import Link from "next/link";
 import { Check, Compass, FileText, KeyRound, Loader2, RefreshCw, Sparkles } from "lucide-react";
+import { BracketButton } from "@/components/ui/BracketButton";
 import { renderMathTextToHtml, sanitizeExplanationText } from "@/lib/math-render";
 import { ATLAS_PALETTE } from "@/styles/atlas-tokens";
 import type { ConceptNode, DocumentChunk, ExplainResponse } from "@/types/graph";
@@ -53,6 +53,10 @@ export function ReadingPanel({
     [node]
   );
 
+  const isKeyError = Boolean(
+    explainError && /api[_\s-]?key|missing_api_key|invalid.*key|unauthorized|401|403/i.test(explainError)
+  );
+
   const sourceChunks = useMemo(() => {
     if (!node) return [];
     if (explanation?.sourceChunks?.length) return explanation.sourceChunks;
@@ -64,19 +68,19 @@ export function ReadingPanel({
   if (!node) {
     return (
       <aside
-        className="flex h-full w-full flex-col items-center justify-center border-l p-8 text-center"
+        className="font-sage flex h-full w-full flex-col items-center justify-center border-l p-8 text-center"
         style={{
           backgroundColor: ATLAS_PALETTE.panelBg,
           color: ATLAS_PALETTE.textMuted,
           borderColor: ATLAS_PALETTE.panelBorder,
         }}
       >
-        <Compass className="mb-3 h-7 w-7 opacity-60" />
-        <p className="font-atlas-serif text-base" style={{ color: ATLAS_PALETTE.text }}>
-          Select any gem in the tower
+        <Compass className="mb-3 h-7 w-7 opacity-55" />
+        <p className="text-base font-medium" style={{ color: ATLAS_PALETTE.text }}>
+          Select any concept star
         </p>
-        <p className="font-atlas-sans mt-1 text-sm">
-          Click a concept to inspect its prerequisite path, explanation, and source pages.
+        <p className="mt-1 text-sm">
+          Click a star to frame it and inspect its prerequisites, explanation, and source pages.
         </p>
       </aside>
     );
@@ -84,7 +88,7 @@ export function ReadingPanel({
 
   return (
     <aside
-      className="flex h-full w-full flex-col border-l"
+      className="font-sage flex h-full w-full flex-col border-l"
       style={{
         backgroundColor: ATLAS_PALETTE.panelBg,
         color: ATLAS_PALETTE.text,
@@ -92,57 +96,52 @@ export function ReadingPanel({
       }}
     >
       <div className="flex-1 overflow-y-auto px-6 py-6">
-        <div className="flex flex-wrap items-center gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
           <span
-            className="font-atlas-sans rounded border px-2 py-0.5 font-medium"
+            className="rounded-full border px-2.5 py-0.5 font-medium"
             style={{
               backgroundColor: ATLAS_PALETTE.panelSurface,
               borderColor: ATLAS_PALETTE.panelBorder,
-              color: ATLAS_PALETTE.textMuted,
+              color: ATLAS_PALETTE.textSoft,
             }}
           >
             {node.origin === "external" ? "External Foundation" : "In Document"}
           </span>
           <span
-            className="font-atlas-sans rounded border px-2 py-0.5 font-medium capitalize"
+            className="rounded-full border px-2.5 py-0.5 font-medium capitalize"
             style={{
               backgroundColor: ATLAS_PALETTE.panelSurface,
               borderColor: ATLAS_PALETTE.panelBorder,
-              color: ATLAS_PALETTE.textMuted,
+              color: ATLAS_PALETTE.textSoft,
             }}
           >
             {node.difficulty}
           </span>
           <span
-            className="font-atlas-sans rounded border px-2 py-0.5 font-medium"
+            className="rounded-full border px-2.5 py-0.5 font-medium tabular-nums"
             style={{
               backgroundColor: ATLAS_PALETTE.panelSurface,
               borderColor: ATLAS_PALETTE.panelBorder,
               color: ATLAS_PALETTE.textMuted,
             }}
           >
-            Level {node.depth}
+            Depth {node.depth}
           </span>
         </div>
 
         <div className="mt-3 flex items-start justify-between gap-3">
           <h1
-            className="font-atlas-serif text-2xl font-semibold leading-snug"
+            className="text-2xl font-semibold leading-snug tracking-tight"
             style={{ color: ATLAS_PALETTE.text }}
           >
             {node.label}
           </h1>
           {mode === "drive" && explanation && onGenerateExplain && (
-            <button
-              type="button"
+            <BracketButton
               onClick={hasGeminiKey ? onGenerateExplain : onOpenKeyModal}
               disabled={explaining}
-              className="font-atlas-sans mt-1 inline-flex shrink-0 items-center gap-1 rounded border px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-60"
-              style={{
-                backgroundColor: ATLAS_PALETTE.panelSurface,
-                borderColor: ATLAS_PALETTE.panelBorder,
-                color: ATLAS_PALETTE.textMuted,
-              }}
+              variant="secondary"
+              size="sm"
               title="Regenerate study explanation"
             >
               {explaining ? (
@@ -151,14 +150,14 @@ export function ReadingPanel({
                 <RefreshCw className="h-3 w-3" />
               )}
               Regenerate
-            </button>
+            </BracketButton>
           )}
         </div>
 
         {explanation && explaining && (
           <p
-            className="font-atlas-sans mt-2 flex items-center gap-1.5 text-xs"
-            style={{ color: ATLAS_PALETTE.gold }}
+            className="mt-2 flex items-center gap-1.5 text-xs font-medium"
+            style={{ color: ATLAS_PALETTE.limeText }}
           >
             <Loader2 className="h-3.5 w-3.5 animate-spin" />
             {explainStatus || "Regenerating explanation..."}
@@ -167,23 +166,34 @@ export function ReadingPanel({
 
         {explanation && explainError && (
           <div
-            className="font-atlas-sans mt-3 flex items-center justify-between gap-2 rounded border px-3 py-2 text-xs"
+            className="mt-3 flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs"
             style={{
               backgroundColor: ATLAS_PALETTE.coralBg,
               borderColor: ATLAS_PALETTE.coralBorder,
-              color: ATLAS_PALETTE.coral,
+              color: ATLAS_PALETTE.coralDark,
             }}
           >
             <span>{explainError}</span>
-            {onGenerateExplain && (
-              <button
-                type="button"
-                onClick={onGenerateExplain}
-                className="shrink-0 underline font-semibold"
-              >
-                Retry
-              </button>
-            )}
+            <div className="flex shrink-0 items-center gap-2">
+              {isKeyError && onOpenKeyModal && (
+                <button
+                  type="button"
+                  onClick={onOpenKeyModal}
+                  className="cursor-pointer font-semibold underline"
+                >
+                  Update key
+                </button>
+              )}
+              {onGenerateExplain && (
+                <button
+                  type="button"
+                  onClick={onGenerateExplain}
+                  className="cursor-pointer font-semibold underline"
+                >
+                  Retry
+                </button>
+              )}
+            </div>
           </div>
         )}
 
@@ -191,34 +201,34 @@ export function ReadingPanel({
           <div className="mt-5 space-y-6 text-left">
             <section>
               <h2
-                className="font-atlas-sans text-xs font-bold uppercase tracking-wider"
+                className="text-[11px] font-semibold tracking-wide"
                 style={{ color: ATLAS_PALETTE.textMuted }}
               >
                 Explanation
               </h2>
               <div
-                className="font-atlas-serif mt-2 text-[15px] leading-relaxed"
+                className="mt-2 text-[14.5px] leading-relaxed"
                 style={{ color: ATLAS_PALETTE.text }}
                 dangerouslySetInnerHTML={{ __html: explanationHtml }}
               />
             </section>
 
             <section
-              className="rounded-md border p-4"
+              className="rounded-xl border p-4"
               style={{
                 backgroundColor: ATLAS_PALETTE.panelSurface,
                 borderColor: ATLAS_PALETTE.panelBorder,
               }}
             >
               <h2
-                className="font-atlas-sans text-xs font-bold uppercase tracking-wider"
-                style={{ color: ATLAS_PALETTE.gold }}
+                className="text-[11px] font-semibold tracking-wide"
+                style={{ color: ATLAS_PALETTE.limeText }}
               >
-                Mental Model
+                Key intuition
               </h2>
               <div
-                className="font-atlas-serif mt-1.5 text-[14.5px] leading-relaxed"
-                style={{ color: ATLAS_PALETTE.text }}
+                className="mt-1.5 text-[14px] leading-relaxed"
+                style={{ color: ATLAS_PALETTE.textSoft }}
                 dangerouslySetInnerHTML={{ __html: analogyHtml }}
               />
             </section>
@@ -226,8 +236,8 @@ export function ReadingPanel({
             {explanation.missingPrereqsFlagged.length > 0 && (
               <section>
                 <h2
-                  className="font-atlas-sans text-xs font-bold uppercase tracking-wider"
-                  style={{ color: ATLAS_PALETTE.coral }}
+                  className="text-[11px] font-semibold tracking-wide"
+                  style={{ color: ATLAS_PALETTE.coralDark }}
                 >
                   Needed first
                 </h2>
@@ -237,21 +247,21 @@ export function ReadingPanel({
                       key={prereq.id}
                       type="button"
                       onClick={() => onSelectNode(prereq.id)}
-                      className="rounded border px-3 py-2 text-left transition-colors"
+                      className="cursor-pointer rounded-lg border px-3 py-2 text-left transition-colors hover:brightness-[0.98]"
                       style={{
                         backgroundColor: ATLAS_PALETTE.coralBg,
                         borderColor: ATLAS_PALETTE.coralBorder,
                       }}
                     >
                       <div
-                        className="font-atlas-serif text-sm font-semibold"
-                        style={{ color: ATLAS_PALETTE.coral }}
+                        className="text-sm font-semibold"
+                        style={{ color: ATLAS_PALETTE.coralDark }}
                       >
                         {prereq.label}
                       </div>
                       <div
-                        className="font-atlas-sans mt-0.5 text-xs"
-                        style={{ color: ATLAS_PALETTE.text }}
+                        className="mt-0.5 text-xs leading-relaxed"
+                        style={{ color: ATLAS_PALETTE.textSoft }}
                       >
                         {prereq.reason}
                       </div>
@@ -264,7 +274,7 @@ export function ReadingPanel({
             {explanation.knownPrereqsUsed.length > 0 && (
               <section>
                 <h2
-                  className="font-atlas-sans text-xs font-bold uppercase tracking-wider"
+                  className="text-[11px] font-semibold tracking-wide"
                   style={{ color: ATLAS_PALETTE.textMuted }}
                 >
                   Building on what you know
@@ -273,11 +283,11 @@ export function ReadingPanel({
                   {explanation.knownPrereqsUsed.map((label) => (
                     <span
                       key={label}
-                      className="font-atlas-sans rounded border px-2 py-0.5 text-xs font-medium"
+                      className="rounded-full border px-2.5 py-0.5 text-xs font-medium"
                       style={{
-                        backgroundColor: ATLAS_PALETTE.goldBg,
-                        borderColor: ATLAS_PALETTE.goldBorder,
-                        color: ATLAS_PALETTE.gold,
+                        backgroundColor: ATLAS_PALETTE.limeBg,
+                        borderColor: ATLAS_PALETTE.limeBorder,
+                        color: ATLAS_PALETTE.limeText,
                       }}
                     >
                       {label}
@@ -291,21 +301,21 @@ export function ReadingPanel({
           <section className="mt-5 space-y-4">
             <div>
               <h2
-                className="font-atlas-sans text-xs font-bold uppercase tracking-wider"
+                className="text-[11px] font-semibold tracking-wide"
                 style={{ color: ATLAS_PALETTE.textMuted }}
               >
                 Summary
               </h2>
               <div
-                className="font-atlas-serif mt-2 text-[15px] leading-relaxed"
-                style={{ color: ATLAS_PALETTE.text }}
+                className="mt-2 text-[14.5px] leading-relaxed"
+                style={{ color: ATLAS_PALETTE.textSoft }}
                 dangerouslySetInnerHTML={{ __html: summaryHtml }}
               />
             </div>
 
             {mode === "drive" ? (
               <div
-                className="font-atlas-sans space-y-3 rounded-md border p-4"
+                className="space-y-3 rounded-xl border p-4"
                 style={{
                   backgroundColor: ATLAS_PALETTE.panelSurface,
                   borderColor: ATLAS_PALETTE.panelBorder,
@@ -313,31 +323,40 @@ export function ReadingPanel({
               >
                 <p className="text-xs leading-relaxed" style={{ color: ATLAS_PALETTE.textMuted }}>
                   {hasGeminiKey
-                    ? "Generate a beginner-friendly study guide grounded in your PDF notes, tailored to the prerequisites you already understand."
+                    ? "Generate a study explanation grounded in your PDF notes and tailored to the prerequisites you already understand."
                     : "Add your free Gemini API key to generate a PDF-grounded study explanation for this concept."}
                 </p>
 
                 {explainError && (
-                  <p className="text-xs" style={{ color: ATLAS_PALETTE.coral }}>
-                    {explainError}
-                  </p>
+                  <div className="space-y-2 text-xs" style={{ color: ATLAS_PALETTE.coralDark }}>
+                    <p>{explainError}</p>
+                    {isKeyError && onOpenKeyModal && (
+                      <button
+                        type="button"
+                        onClick={onOpenKeyModal}
+                        className="cursor-pointer font-semibold underline"
+                      >
+                        Enter a valid Gemini key
+                      </button>
+                    )}
+                  </div>
                 )}
 
-                <button
-                  type="button"
-                  onClick={hasGeminiKey ? onGenerateExplain : onOpenKeyModal}
+                <BracketButton
+                  onClick={!hasGeminiKey || isKeyError ? onOpenKeyModal : onGenerateExplain}
                   disabled={explaining}
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-md border px-4 py-2.5 text-sm font-semibold transition-colors disabled:opacity-60"
-                  style={{
-                    backgroundColor: ATLAS_PALETTE.goldBg,
-                    borderColor: ATLAS_PALETTE.gold,
-                    color: ATLAS_PALETTE.gold,
-                  }}
+                  variant="primary"
+                  className="w-full"
                 >
                   {explaining ? (
                     <>
                       <Loader2 className="h-4 w-4 animate-spin" />
                       {explainStatus || "Generating explanation..."}
+                    </>
+                  ) : isKeyError ? (
+                    <>
+                      <KeyRound className="h-4 w-4" />
+                      Update Gemini Key
                     </>
                   ) : explainError && hasGeminiKey ? (
                     <>
@@ -355,11 +374,11 @@ export function ReadingPanel({
                       Add Gemini Key to Explain
                     </>
                   )}
-                </button>
+                </BracketButton>
               </div>
             ) : (
               <div
-                className="font-atlas-sans flex items-center justify-between gap-3 rounded-md border px-3.5 py-3 text-xs"
+                className="flex items-center justify-between gap-3 rounded-xl border px-3.5 py-3 text-xs"
                 style={{
                   backgroundColor: ATLAS_PALETTE.panelSurface,
                   borderColor: ATLAS_PALETTE.panelBorder,
@@ -367,20 +386,12 @@ export function ReadingPanel({
                 }}
               >
                 <span>
-                  Demo preview node — sign in with Google and add your free Gemini key for live
-                  PDF-grounded explanations.
+                  Demo preview — sign in with Google and add your free Gemini key for live
+                  explanations.
                 </span>
-                <Link
-                  href="/"
-                  className="shrink-0 rounded border px-2.5 py-1 font-semibold"
-                  style={{
-                    backgroundColor: ATLAS_PALETTE.goldBg,
-                    borderColor: ATLAS_PALETTE.goldBorder,
-                    color: ATLAS_PALETTE.gold,
-                  }}
-                >
-                  Sign In
-                </Link>
+                <BracketButton href="/" variant="primary" size="sm">
+                  Sign in
+                </BracketButton>
               </div>
             )}
           </section>
@@ -392,7 +403,7 @@ export function ReadingPanel({
             style={{ borderColor: ATLAS_PALETTE.panelBorder }}
           >
             <h2
-              className="font-atlas-sans flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider"
+              className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wide"
               style={{ color: ATLAS_PALETTE.textMuted }}
             >
               <FileText className="h-3.5 w-3.5" />
@@ -402,19 +413,19 @@ export function ReadingPanel({
               {sourceChunks.map((chunk) => (
                 <li
                   key={chunk.id}
-                  className="rounded border px-3 py-2 text-xs"
+                  className="rounded-lg border px-3 py-2 text-xs"
                   style={{
                     backgroundColor: ATLAS_PALETTE.panelSurface,
                     borderColor: ATLAS_PALETTE.panelBorder,
                   }}
                 >
                   <div
-                    className="font-atlas-sans flex items-center justify-between font-semibold"
+                    className="flex items-center justify-between font-medium"
                     style={{ color: ATLAS_PALETTE.text }}
                   >
                     <span>{chunk.sectionTitle}</span>
                     {chunk.pageNumber !== undefined && (
-                      <span style={{ color: ATLAS_PALETTE.textMuted }}>
+                      <span className="tabular-nums" style={{ color: ATLAS_PALETTE.textMuted }}>
                         p. {chunk.pageNumber}
                       </span>
                     )}
@@ -429,31 +440,22 @@ export function ReadingPanel({
       <div
         className="shrink-0 border-t px-6 py-4"
         style={{
-          backgroundColor: ATLAS_PALETTE.panelBg,
+          backgroundColor: ATLAS_PALETTE.panelBgSolid,
           borderColor: ATLAS_PALETTE.panelBorder,
         }}
       >
-        <button
-          type="button"
+        <BracketButton
           onClick={() => onToggleUnderstood(node.id)}
-          className="font-atlas-sans flex w-full items-center justify-center gap-2 rounded-md border px-4 py-2.5 text-sm font-semibold transition-colors"
-          style={
-            isUnderstood
-              ? {
-                  backgroundColor: ATLAS_PALETTE.gold,
-                  borderColor: ATLAS_PALETTE.gold,
-                  color: "#070B16",
-                }
-              : {
-                  backgroundColor: ATLAS_PALETTE.panelSurface,
-                  borderColor: ATLAS_PALETTE.gold,
-                  color: ATLAS_PALETTE.gold,
-                }
-          }
+          variant={isUnderstood ? "primary" : "secondary"}
+          className="w-full"
         >
           {isUnderstood && <Check className="h-4 w-4" />}
           {isUnderstood ? "Marked Understood" : "I understand"}
-        </button>
+        </BracketButton>
+        <p className="mt-2.5 text-[11px] leading-snug" style={{ color: ATLAS_PALETTE.textMuted }}>
+          Lime is understood. White is unknown. Coral is what you still need before the selected
+          concept. Ring marks external concepts.
+        </p>
       </div>
     </aside>
   );
