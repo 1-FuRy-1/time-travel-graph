@@ -133,6 +133,68 @@ export async function driveFetch(url: string, init: RequestInit = {}): Promise<R
 }
 
 /**
+ * Returns an opaque per-Google-account ID (permissionId) to detect account switches
+ * without requesting email/profile scopes. Returns null if unavailable.
+ */
+export async function getDriveAccountId(): Promise<string | null> {
+  try {
+    const res = await driveFetch(`${DRIVE_API_BASE}/about?fields=user(permissionId)`);
+    const data = (await res.json()) as { user?: { permissionId?: string } };
+    const id = data.user?.permissionId?.trim();
+    return id ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function listAppDataFilesByName(name: string): Promise<DriveFileMeta[]> {
+  const escaped = name.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+  const q = encodeURIComponent(`name = '${escaped}' and trashed = false`);
+  const fields = encodeURIComponent("files(id,name,mimeType,trashed,modifiedTime)");
+  const res = await driveFetch(
+    `${DRIVE_API_BASE}/files?spaces=appDataFolder&q=${q}&fields=${fields}&orderBy=modifiedTime desc&pageSize=10`
+  );
+  const data = (await res.json()) as { files?: DriveFileMeta[] };
+  return data.files ?? [];
+}
+
+export async function createAppDataJsonFile(
+  name: string,
+  data: unknown
+): Promise<DriveFileMeta> {
+  const metadata = {
+    name,
+    parents: ["appDataFolder"],
+    mimeType: "application/json",
+  };
+  const blob = new Blob([JSON.stringify(data)], { type: "application/json" });
+  const { body, boundary } = buildMultipartBody(metadata, blob, "application/json");
+
+  const res = await driveFetch(
+    `${DRIVE_UPLOAD_BASE}/files?uploadType=multipart&fields=id,name,mimeType,trashed,modifiedTime`,
+    {
+      method: "POST",
+      headers: { "Content-Type": `multipart/related; boundary=${boundary}` },
+      body,
+    }
+  );
+  return (await res.json()) as DriveFileMeta;
+}
+
+export async function deleteDriveFile(fileId: string): Promise<void> {
+  try {
+    await driveFetch(`${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}`, {
+      method: "DELETE",
+    });
+  } catch (err) {
+    if (err instanceof DriveApiError && err.code === "FILE_NOT_FOUND") {
+      return;
+    }
+    throw err;
+  }
+}
+
+/**
  * Hard guard: ensures Star Atlas can NEVER create loose files in My Drive root.
  */
 function assertValidFolderId(folderId: string | null | undefined): asserts folderId is string {

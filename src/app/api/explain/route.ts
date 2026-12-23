@@ -117,7 +117,7 @@ export async function POST(req: NextRequest) {
           .filter((e) => e.source === targetNode.id)
           .map((e) => e.target)
       )
-    );
+    ).sort();
     const downstreamNodes = downstreamIds
       .map((nid) => nodeById.get(nid))
       .filter((n): n is ConceptNode => Boolean(n));
@@ -148,23 +148,47 @@ export async function POST(req: NextRequest) {
         ? await fetchWikipediaSummary(targetNode.wikiQuery || targetNode.label)
         : null;
 
-    // Cache strictly by server-computed SHA-256 of the actual explanation inputs
+    // Cache strictly by server-computed SHA-256 of every explanation input and output-affecting field
     const cacheKey = computeExplainCacheKey({
       targetNode: {
         id: targetNode.id,
         label: targetNode.label,
         shortSummary: targetNode.shortSummary,
+        difficulty: targetNode.difficulty,
         origin: targetNode.origin,
+        wikiQuery: targetNode.wikiQuery ?? null,
+        depth: targetNode.depth,
+        sourceChunkIds: [...targetNode.sourceChunkIds],
       },
-      knownNodes: knownNodes.map((n) => ({ id: n.id, label: n.label, shortSummary: n.shortSummary })),
+      knownNodes: knownNodes.map((n) => ({
+        id: n.id,
+        label: n.label,
+        shortSummary: n.shortSummary,
+      })),
       missingNodes: missingNodes.map((n) => ({
         id: n.id,
         label: n.label,
         shortSummary: n.shortSummary,
       })),
-      sourceChunks: sourceChunks.map((c) => ({ id: c.id, content: c.content })),
+      downstreamNodes: downstreamNodes.map((n) => ({
+        id: n.id,
+        label: n.label,
+        shortSummary: n.shortSummary,
+      })),
+      sourceChunks: sourceChunks.map((c) => ({
+        id: c.id,
+        docId: c.docId,
+        index: c.index,
+        sectionTitle: c.sectionTitle,
+        pageNumber: c.pageNumber ?? null,
+        content: c.content,
+      })),
       externalReference: externalReference
-        ? { title: externalReference.title, summary: externalReference.summary }
+        ? {
+            title: externalReference.title,
+            summary: externalReference.summary,
+            url: externalReference.url,
+          }
         : null,
     });
 

@@ -29,3 +29,9 @@ Follow these rules on the landing page, dashboard, graph, and any new page (reus
 - **DPR cap & reduced motion:** Cap WebGL pixel ratio at `MAX_CANVAS_DPR = 1.5` (`1` on compact/phone viewports) and honor `prefers-reduced-motion: reduce` (disable Lenis and rotational/drift motion).
 - **Dashboard gestures:** One scroll gesture or swipe moves exactly one card and snaps (use `createWheelStepGate` to absorb touchpad momentum).
 - **Graph scrolling & rendering exception:** Do **not** add Lenis on graph routes (`/atlas/[id]`, `/demo`); scrolling there zooms the 3D scene. As an explicit exception to the stop-when-settled rule, the graph canvas may render continuously for its gentle GPU ripple animation — **pause** animation updates when `document.hidden === true` (`visibilitychange`), and disable all ripple/opening motion (falling back to static `frameloop="demand"`) under `prefers-reduced-motion: reduce`.
+
+## Star Atlas Key Storage Rules
+
+- **Gemini API key is memory-only in the browser:** Hold the verified key strictly in React state (JS memory). Never write it to `sessionStorage`, `localStorage`, cookies, or logs.
+- **Optional account persistence (`drive.appdata`):** Only when the user checks **Remember my key** (unchecked by default), save the verified key to `gemini-key.json` inside Google Drive's hidden `appDataFolder` (`https://www.googleapis.com/auth/drive.appdata`). Keep `drive.file` required and treat `drive.appdata` as optional — declining it or load failures must fall back cleanly to entering a key for the current session.
+- **Clearing & account isolation:** Clear the key from memory on sign-out, account switch, or `"Remove saved key"` (which also deletes `gemini-key.json` from `appDataFolder`). On sign-in or reload, load and verify `gemini-key.json` before placing it in memory; if rejected (`401`), ask for a new key.

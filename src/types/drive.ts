@@ -11,7 +11,17 @@ import {
 // --- Drive Metadata & File Schemas ---
 
 export const DRIVE_APP_ID_PROPERTY = "star-atlas";
-export const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file";
+export const DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file";
+export const DRIVE_APPDATA_SCOPE = "https://www.googleapis.com/auth/drive.appdata";
+export const DRIVE_SCOPE = `${DRIVE_FILE_SCOPE} ${DRIVE_APPDATA_SCOPE}`;
+export const DRIVE_GEMINI_KEY_FILENAME = "gemini-key.json";
+
+export const DriveGeminiKeyFileSchema = z.object({
+  schemaVersion: z.literal(1),
+  apiKey: z.string().min(1),
+  updatedAt: z.string(),
+});
+export type DriveGeminiKeyFile = z.infer<typeof DriveGeminiKeyFileSchema>;
 
 export const DriveFileRoleSchema = z.enum([
   "index",

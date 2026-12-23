@@ -62,22 +62,32 @@ export async function POST(req: NextRequest) {
 
     const { mode, graphs } = parsed.data;
 
-    // Cache strictly by server-computed SHA-256 of canonicalized mode + graph topology/nodes
+    // Cache strictly by server-computed SHA-256 of canonicalized mode + all graph inputs
     const cacheKey = computeMergeCacheKey({
       mode,
       graphs: graphs.map((g, idx) => ({
+        id: g.id,
         role: mode === "attach" && idx === 0 ? "existing" : "slice",
         prefix: mode === "attach" && idx === 0 ? "" : g.sourceId || g.id,
+        sourceId: g.sourceId ?? null,
+        title: g.title,
+        pageRange: g.pageRange ?? null,
         nodes: g.nodes.map((n) => ({
           id: n.id,
           label: n.label,
-          origin: n.origin,
           shortSummary: n.shortSummary,
+          difficulty: n.difficulty,
+          origin: n.origin,
+          wikiQuery: n.wikiQuery ?? null,
+          depth: n.depth ?? null,
+          sourceChunkIds: [...n.sourceChunkIds],
         })),
         edges: g.edges.map((e) => ({
+          id: e.id,
           source: e.source,
           target: e.target,
           weight: e.weight,
+          reason: e.reason,
         })),
       })),
     });

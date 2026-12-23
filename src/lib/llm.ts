@@ -281,10 +281,10 @@ export function safeParseLLMJson<T>(rawText: string, schema: z.ZodSchema<T>): T 
  */
 export async function verifyGeminiApiKey(
   apiKey: string
-): Promise<{ valid: true } | { valid: false; error: string }> {
+): Promise<{ valid: true } | { valid: false; error: string; status: 401 | 429 | 503 }> {
   const trimmed = apiKey.trim();
   if (!trimmed) {
-    return { valid: false, error: "MISSING_API_KEY" };
+    return { valid: false, error: "MISSING_API_KEY", status: 401 };
   }
 
   const ai = new GoogleGenAI({ apiKey: trimmed });
@@ -299,7 +299,14 @@ export async function verifyGeminiApiKey(
       lastParsed = parsed;
 
       if (isAuthError(parsed) || parsed.status === 400) {
-        return { valid: false, error: toFriendlyErrorMessage(parsed) };
+        return { valid: false, error: toFriendlyErrorMessage(parsed), status: 401 };
+      }
+      if (parsed.status === 429) {
+        return {
+          valid: false,
+          error: "Gemini rate limit reached right now. Please try again shortly.",
+          status: 429,
+        };
       }
       if (parsed.status === 404 || parsed.status === 503) {
         continue;
@@ -308,9 +315,33 @@ export async function verifyGeminiApiKey(
     }
   }
 
+  if (lastParsed?.status === 429) {
+    return {
+      valid: false,
+      error: "Gemini rate limit reached right now. Please try again shortly.",
+      status: 429,
+    };
+  }
+  if (
+    lastParsed &&
+    (lastParsed.status === 404 ||
+      lastParsed.status === 408 ||
+      lastParsed.status === 500 ||
+      lastParsed.status === 502 ||
+      lastParsed.status === 503 ||
+      lastParsed.status === 504)
+  ) {
+    return {
+      valid: false,
+      error: "Gemini is temporarily unavailable right now. Please try again shortly.",
+      status: 503,
+    };
+  }
+
   return {
     valid: false,
     error: lastParsed ? toFriendlyErrorMessage(lastParsed) : "Invalid Gemini API key.",
+    status: 401,
   };
 }
 

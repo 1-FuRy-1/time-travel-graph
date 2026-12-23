@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -231,8 +231,8 @@ export function FolderSetupCard({ onComplete }: FolderSetupCardProps) {
           Connect your Google Drive folder
         </h2>
         <p className="font-atlas-sans mt-1 text-sm" style={{ color: ATLAS_PALETTE.textMuted }}>
-          Star Atlas saves graphs, explanations, progress, and source PDFs strictly inside the
-          folder you choose using the narrow <code>drive.file</code> scope.
+          Star Atlas saves your PDFs, graphs, explanations, and progress in the folder you choose
+          using the <code>drive.file</code> scope.
         </p>
       </div>
 
@@ -544,24 +544,42 @@ export function GeminiKeySetupCard({
   onVerified,
   onSkipReadOnly,
 }: GeminiKeySetupCardProps) {
-  const { verifyAndSaveGeminiKey, enableReadOnlyBrowse } = useDrive();
+  const {
+    verifyAndSaveGeminiKey,
+    retrySavedGeminiKey,
+    enableReadOnlyBrowse,
+    savedKeyMessage,
+    savedKeyRetryable,
+    savedKeyBusy,
+  } = useDrive();
   const [inputKey, setInputKey] = useState("");
+  const [rememberKey, setRememberKey] = useState(false);
   const [showKey, setShowKey] = useState(false);
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorRetryable, setErrorRetryable] = useState(false);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const runVerify = async () => {
     setChecking(true);
     setError(null);
-    const result = await verifyAndSaveGeminiKey(inputKey);
+    setErrorRetryable(false);
+    const result = await verifyAndSaveGeminiKey(inputKey, { remember: rememberKey });
     setChecking(false);
     if (!result.valid) {
       setError(result.error || "Could not verify Gemini API key.");
+      setErrorRetryable(Boolean(result.retryable));
       return;
     }
     setInputKey("");
-    onVerified?.();
+    setRememberKey(false);
+    if (!result.rememberError) {
+      onVerified?.();
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await runVerify();
   };
 
   return (
@@ -585,9 +603,38 @@ export function GeminiKeySetupCard({
         </h2>
         <p className="font-atlas-sans mt-1 text-sm" style={{ color: ATLAS_PALETTE.textMuted }}>
           One free key powers handwritten OCR, concept extraction, merging, and tailored
-          explanations. Stored only in this browser tab&apos;s session memory.
+          explanations. Held in memory only unless you choose to remember it in your Google account.
         </p>
       </div>
+
+      {savedKeyMessage && (
+        <div
+          className="font-atlas-sans space-y-1.5 rounded border px-3 py-2 text-xs"
+          style={{
+            backgroundColor: ATLAS_PALETTE.coralBg,
+            borderColor: ATLAS_PALETTE.coralBorder,
+            color: ATLAS_PALETTE.coral,
+          }}
+        >
+          <p>{savedKeyMessage}</p>
+          {savedKeyRetryable && (
+            <button
+              type="button"
+              onClick={() => void retrySavedGeminiKey()}
+              disabled={savedKeyBusy}
+              className="inline-flex items-center gap-1.5 font-medium underline disabled:opacity-55"
+              style={{ color: ATLAS_PALETTE.text }}
+            >
+              {savedKeyBusy ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <RefreshCw className="h-3 w-3" />
+              )}
+              Retry saved key
+            </button>
+          )}
+        </div>
+      )}
 
       <ol
         className="font-atlas-sans space-y-1.5 rounded-md border p-3.5 text-xs leading-relaxed"
@@ -610,7 +657,7 @@ export function GeminiKeySetupCard({
           </a>
         </li>
         <li>2. Click &ldquo;Create API Key&rdquo; (free tier, no credit card needed).</li>
-        <li>3. Paste it below — never uploaded to Drive or logged by our server.</li>
+        <li>3. Paste it below — never stored in browser storage or logged by our server.</li>
       </ol>
 
       <div className="space-y-2">
@@ -652,10 +699,52 @@ export function GeminiKeySetupCard({
             {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
           </button>
         </div>
+
+        <p className="font-atlas-sans text-xs leading-relaxed" style={{ color: ATLAS_PALETTE.textMuted }}>
+          Your PDFs and progress are saved in your Google Drive. To avoid repeat processing, our
+          server also keeps text and explanations generated from your PDFs, including any names or
+          emails printed in them, and reuses them only for identical content. PDF content is sent
+          to Google&apos;s Gemini using your key. On Gemini&apos;s free tier, Google may use it to
+          improve its products, and human reviewers may read it.
+        </p>
+
+        <label
+          htmlFor="card-remember-key"
+          className="font-atlas-sans flex cursor-pointer items-center gap-2 text-xs"
+          style={{ color: ATLAS_PALETTE.textMuted }}
+        >
+          <input
+            id="card-remember-key"
+            type="checkbox"
+            checked={rememberKey}
+            onChange={(e) => setRememberKey(e.target.checked)}
+            disabled={checking}
+            className="h-3.5 w-3.5"
+          />
+          <span>Remember my key</span>
+          <span className="opacity-70">(saved privately to your Google Drive app data)</span>
+        </label>
+
         {error && (
-          <p className="font-atlas-sans text-xs" style={{ color: ATLAS_PALETTE.coral }}>
-            {error}
-          </p>
+          <div className="font-atlas-sans space-y-1.5 text-xs" style={{ color: ATLAS_PALETTE.coral }}>
+            <p>{error}</p>
+            {errorRetryable && (
+              <button
+                type="button"
+                onClick={() => void runVerify()}
+                disabled={checking || !inputKey.trim()}
+                className="inline-flex items-center gap-1.5 font-medium underline disabled:opacity-55"
+                style={{ color: ATLAS_PALETTE.text }}
+              >
+                {checking ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <RefreshCw className="h-3 w-3" />
+                )}
+                Retry
+              </button>
+            )}
+          </div>
         )}
       </div>
 
@@ -702,29 +791,60 @@ export function GeminiKeySetupCard({
 }
 
 export function GeminiKeyModal({ theme = "dark" }: { theme?: "dark" | "sage" } = {}) {
-  const { isKeyModalOpen, closeKeyModal, geminiApiKey, clearGeminiKey, verifyAndSaveGeminiKey } = useDrive();
+  const {
+    isKeyModalOpen,
+    closeKeyModal,
+    geminiApiKey,
+    savedKeyMessage,
+    savedKeyRetryable,
+    savedKeyBusy,
+    retrySavedGeminiKey,
+    clearGeminiKey,
+    verifyAndSaveGeminiKey,
+  } = useDrive();
   const [inputKey, setInputKey] = useState("");
+  const [rememberKey, setRememberKey] = useState(false);
   const [showKey, setShowKey] = useState(false);
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorRetryable, setErrorRetryable] = useState(false);
+
+  useEffect(() => {
+    if (!isKeyModalOpen) {
+      setInputKey("");
+      setRememberKey(false);
+      setShowKey(false);
+      setError(null);
+      setErrorRetryable(false);
+    }
+  }, [isKeyModalOpen]);
 
   if (!isKeyModalOpen) return null;
 
   const isSage = theme === "sage";
 
   if (isSage) {
-    const handleSageSubmit = async (e: React.FormEvent) => {
-      e.preventDefault();
+    const runSageVerify = async () => {
       setChecking(true);
       setError(null);
-      const result = await verifyAndSaveGeminiKey(inputKey);
+      setErrorRetryable(false);
+      const result = await verifyAndSaveGeminiKey(inputKey, { remember: rememberKey });
       setChecking(false);
       if (!result.valid) {
         setError(result.error || "Could not verify Gemini API key.");
+        setErrorRetryable(Boolean(result.retryable));
         return;
       }
       setInputKey("");
-      closeKeyModal();
+      setRememberKey(false);
+      if (!result.rememberError) {
+        closeKeyModal();
+      }
+    };
+
+    const handleSageSubmit = async (e: React.FormEvent) => {
+      e.preventDefault();
+      await runSageVerify();
     };
 
     return (
@@ -761,9 +881,35 @@ export function GeminiKeyModal({ theme = "dark" }: { theme?: "dark" | "sage" } =
                 >
                   aistudio.google.com/apikey
                 </a>{" "}
-                powers OCR, graphs, and explanations. Held in session memory only.
+                powers OCR, graphs, and explanations. Held in memory only unless you choose to
+                remember it in your Google account.
               </p>
             </div>
+
+            {savedKeyMessage && (
+              <div
+                className="space-y-1.5 border-l-2 pl-3 text-xs leading-relaxed"
+                style={{ borderColor: SAGE_PALETTE.error, color: SAGE_PALETTE.error }}
+              >
+                <p>{savedKeyMessage}</p>
+                {savedKeyRetryable && (
+                  <button
+                    type="button"
+                    onClick={() => void retrySavedGeminiKey()}
+                    disabled={savedKeyBusy}
+                    className="inline-flex items-center gap-1.5 font-medium underline underline-offset-4 disabled:opacity-55"
+                    style={{ color: SAGE_PALETTE.ink }}
+                  >
+                    {savedKeyBusy ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <RefreshCw className="h-3 w-3" />
+                    )}
+                    Retry saved key
+                  </button>
+                )}
+              </div>
+            )}
 
             <div className="relative flex items-center">
               <input
@@ -791,10 +937,51 @@ export function GeminiKeyModal({ theme = "dark" }: { theme?: "dark" | "sage" } =
               </button>
             </div>
 
+            <p className="text-[11.5px] leading-relaxed" style={{ color: SAGE_PALETTE.inkMuted }}>
+              Your PDFs and progress are saved in your Google Drive. To avoid repeat processing, our
+              server also keeps text and explanations generated from your PDFs, including any names
+              or emails printed in them, and reuses them only for identical content. PDF content is
+              sent to Google&apos;s Gemini using your key. On Gemini&apos;s free tier, Google may
+              use it to improve its products, and human reviewers may read it.
+            </p>
+
+            <label
+              htmlFor="modal-remember-key"
+              className="flex cursor-pointer items-center gap-2 text-xs"
+              style={{ color: SAGE_PALETTE.inkSoft }}
+            >
+              <input
+                id="modal-remember-key"
+                type="checkbox"
+                checked={rememberKey}
+                onChange={(e) => setRememberKey(e.target.checked)}
+                disabled={checking}
+                className="h-3.5 w-3.5 accent-[#141812]"
+              />
+              <span>Remember my key</span>
+              <span className="opacity-70">(Google Drive app data)</span>
+            </label>
+
             {error && (
-              <p className="text-xs" style={{ color: SAGE_PALETTE.error }}>
-                {error}
-              </p>
+              <div className="space-y-1.5 text-xs" style={{ color: SAGE_PALETTE.error }}>
+                <p>{error}</p>
+                {errorRetryable && (
+                  <button
+                    type="button"
+                    onClick={() => void runSageVerify()}
+                    disabled={checking || !inputKey.trim()}
+                    className="inline-flex items-center gap-1.5 font-medium underline underline-offset-4 disabled:opacity-55"
+                    style={{ color: SAGE_PALETTE.ink }}
+                  >
+                    {checking ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <RefreshCw className="h-3 w-3" />
+                    )}
+                    Retry
+                  </button>
+                )}
+              </div>
             )}
 
             <BracketButton type="submit" variant="primary" disabled={checking || !inputKey.trim()} className="w-full">
@@ -808,7 +995,7 @@ export function GeminiKeyModal({ theme = "dark" }: { theme?: "dark" | "sage" } =
               className="mt-5 flex items-center justify-between border-t pt-3 text-xs"
               style={{ borderColor: SAGE_PALETTE.hairline }}
             >
-              <span style={{ color: SAGE_PALETTE.inkMuted }}>Verified key active in this tab.</span>
+              <span style={{ color: SAGE_PALETTE.inkMuted }}>Verified key active in memory.</span>
               <button
                 type="button"
                 onClick={() => {
@@ -858,7 +1045,7 @@ export function GeminiKeyModal({ theme = "dark" }: { theme?: "dark" | "sage" } =
             style={{ borderColor: ATLAS_PALETTE.panelBorder }}
           >
             <span style={{ color: ATLAS_PALETTE.textMuted }}>
-              A verified key is active in this tab.
+              A verified key is active in memory.
             </span>
             <button
               type="button"

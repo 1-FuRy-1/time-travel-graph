@@ -23,7 +23,11 @@ export async function POST(req: NextRequest) {
 
   const result = await verifyGeminiApiKey(userApiKey);
   if (!result.valid) {
-    return NextResponse.json({ valid: false, error: result.error }, { status: 401 });
+    const retryable = result.status === 429 || result.status === 503;
+    return NextResponse.json(
+      { valid: false, error: result.error, retryable },
+      { status: result.status }
+    );
   }
 
   return NextResponse.json({ valid: true }, { status: 200 });

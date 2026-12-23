@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { CheckCircle2, Eye, EyeOff, FolderPlus, FolderSearch, Loader2 } from "lucide-react";
+import { CheckCircle2, Eye, EyeOff, FolderPlus, FolderSearch, Loader2, RefreshCw } from "lucide-react";
 import { BracketButton } from "@/components/ui/BracketButton";
 import { useDrive } from "@/lib/drive/context";
 import { SAGE_PALETTE } from "@/styles/sage-tokens";
@@ -21,8 +21,8 @@ export function SageFolderStep() {
           Choose where your notes live.
         </h2>
         <p className="text-sm leading-relaxed" style={{ color: SAGE_PALETTE.inkSoft }}>
-          Graphs, explanations, progress, and PDFs stay strictly inside this folder in your own
-          Google Drive (<code>drive.file</code> scope only).
+          Your PDFs, graphs, explanations, and progress are saved in this folder in your Google
+          Drive (<code>drive.file</code> scope).
         </p>
       </div>
 
@@ -97,24 +97,40 @@ export function SageGeminiKeyStep({
   onVerified,
   onSkipReadOnly,
 }: SageGeminiKeyStepProps) {
-  const { verifyAndSaveGeminiKey, enableReadOnlyBrowse } = useDrive();
+  const {
+    verifyAndSaveGeminiKey,
+    retrySavedGeminiKey,
+    enableReadOnlyBrowse,
+    savedKeyMessage,
+    savedKeyRetryable,
+    savedKeyBusy,
+  } = useDrive();
   const [inputKey, setInputKey] = useState("");
+  const [rememberKey, setRememberKey] = useState(false);
   const [showKey, setShowKey] = useState(false);
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorRetryable, setErrorRetryable] = useState(false);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const runVerify = async () => {
     setChecking(true);
     setError(null);
-    const result = await verifyAndSaveGeminiKey(inputKey);
+    setErrorRetryable(false);
+    const result = await verifyAndSaveGeminiKey(inputKey, { remember: rememberKey });
     setChecking(false);
     if (!result.valid) {
       setError(result.error || "Could not verify Gemini API key.");
+      setErrorRetryable(Boolean(result.retryable));
       return;
     }
     setInputKey("");
+    setRememberKey(false);
     onVerified();
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await runVerify();
   };
 
   return (
@@ -127,10 +143,35 @@ export function SageGeminiKeyStep({
           Add your free Gemini key.
         </h2>
         <p className="text-sm leading-relaxed" style={{ color: SAGE_PALETTE.inkSoft }}>
-          Powers handwritten OCR, graph extraction, and tailored study explanations. Held only in
-          this browser tab&apos;s session memory.
+          Powers handwritten OCR, graph extraction, and tailored study explanations. Held in memory
+          only unless you choose to remember it in your Google account.
         </p>
       </div>
+
+      {savedKeyMessage && (
+        <div
+          className="space-y-2 border-l-2 pl-3 text-xs leading-relaxed"
+          style={{ borderColor: SAGE_PALETTE.error, color: SAGE_PALETTE.error }}
+        >
+          <p>{savedKeyMessage}</p>
+          {savedKeyRetryable && (
+            <button
+              type="button"
+              onClick={() => void retrySavedGeminiKey()}
+              disabled={savedKeyBusy}
+              className="inline-flex items-center gap-1.5 font-medium underline underline-offset-4 disabled:opacity-55"
+              style={{ color: SAGE_PALETTE.ink }}
+            >
+              {savedKeyBusy ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <RefreshCw className="h-3 w-3" />
+              )}
+              Retry saved key
+            </button>
+          )}
+        </div>
+      )}
 
       <ol className="space-y-1.5 text-xs leading-relaxed" style={{ color: SAGE_PALETTE.inkSoft }}>
         <li>
@@ -146,10 +187,10 @@ export function SageGeminiKeyStep({
           </a>
         </li>
         <li>2. Click &ldquo;Create API Key&rdquo; (free, no card required).</li>
-        <li>3. Paste below — never saved to Drive or server logs.</li>
+        <li>3. Paste below — never saved to browser storage or server logs.</li>
       </ol>
 
-      <div className="space-y-1.5">
+      <div className="space-y-3">
         <div className="relative flex items-center">
           <input
             id="sage-gemini-key-input"
@@ -176,10 +217,52 @@ export function SageGeminiKeyStep({
             {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
           </button>
         </div>
+
+        <p className="text-xs leading-relaxed" style={{ color: SAGE_PALETTE.inkMuted }}>
+          Your PDFs and progress are saved in your Google Drive. To avoid repeat processing, our
+          server also keeps text and explanations generated from your PDFs, including any names or
+          emails printed in them, and reuses them only for identical content. PDF content is sent
+          to Google&apos;s Gemini using your key. On Gemini&apos;s free tier, Google may use it to
+          improve its products, and human reviewers may read it.
+        </p>
+
+        <label
+          htmlFor="sage-remember-key"
+          className="flex cursor-pointer items-center gap-2 text-xs"
+          style={{ color: SAGE_PALETTE.inkSoft }}
+        >
+          <input
+            id="sage-remember-key"
+            type="checkbox"
+            checked={rememberKey}
+            onChange={(e) => setRememberKey(e.target.checked)}
+            disabled={checking}
+            className="h-3.5 w-3.5 accent-[#141812]"
+          />
+          <span>Remember my key</span>
+          <span className="opacity-70">(saved privately to your Google Drive app data)</span>
+        </label>
+
         {error && (
-          <p className="text-xs" style={{ color: SAGE_PALETTE.error }}>
-            {error}
-          </p>
+          <div className="space-y-1.5 text-xs" style={{ color: SAGE_PALETTE.error }}>
+            <p>{error}</p>
+            {errorRetryable && (
+              <button
+                type="button"
+                onClick={() => void runVerify()}
+                disabled={checking || !inputKey.trim()}
+                className="inline-flex items-center gap-1.5 font-medium underline underline-offset-4 disabled:opacity-55"
+                style={{ color: SAGE_PALETTE.ink }}
+              >
+                {checking ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <RefreshCw className="h-3 w-3" />
+                )}
+                Retry
+              </button>
+            )}
+          </div>
         )}
       </div>
 

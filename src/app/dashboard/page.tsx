@@ -41,6 +41,9 @@ export default function DashboardPage() {
     folderName,
     driveIndex,
     geminiApiKey,
+    hasSavedGeminiKey,
+    savedKeyBusy,
+    removeSavedGeminiKey,
     syncStatus,
     refreshIndex,
     saveIndexUpdate,
@@ -252,6 +255,26 @@ export default function DashboardPage() {
                   />
                   <span>Refresh</span>
                 </button>
+
+                {hasSavedGeminiKey && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAccountMenuOpen(false);
+                      void removeSavedGeminiKey();
+                    }}
+                    disabled={savedKeyBusy}
+                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left transition-colors hover:bg-[#D4F57A]/40 disabled:opacity-50"
+                    style={{ color: SAGE_PALETTE.error }}
+                  >
+                    {savedKeyBusy ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <KeyRound className="h-3.5 w-3.5" />
+                    )}
+                    <span>Remove saved key</span>
+                  </button>
+                )}
 
                 <div
                   className="my-1 h-px"

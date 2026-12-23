@@ -15,6 +15,7 @@ import {
   DriveAuthError,
   getGoogleEnvConfig,
   getMemoryAccessToken,
+  hasAppDataScope,
   isMemoryTokenExpired,
   openGoogleFolderPicker,
   preloadGoogleIdentity,
@@ -31,18 +32,22 @@ import {
   findIndexFile,
   findIndexFileInFolder,
   findRootFolder,
+  getDriveAccountId,
   setDriveTokenExpiredHandler,
   verifyFolderAccessible,
 } from "@/lib/drive/client";
 import {
   createInitialIndexFile,
+  deleteSavedGeminiKey,
   loadIndexFile,
+  loadSavedGeminiKey,
   rebuildIndexFromFolder,
+  saveGeminiKeyToAppData,
   saveIndexMerged,
 } from "@/lib/drive/sync";
 import type { DriveErrorCode, DriveIndex } from "@/types/drive";
 
-const SESSION_GEMINI_KEY = "star_atlas_gemini_api_key";
+const LEGACY_SESSION_GEMINI_KEY = "star_atlas_gemini_api_key";
 
 export type AuthStatus =
   | "signed_out"
@@ -68,6 +73,11 @@ export interface DriveContextValue {
   indexFileId: string | null;
   driveIndex: DriveIndex | null;
   geminiApiKey: string | null;
+  appDataGranted: boolean;
+  hasSavedGeminiKey: boolean;
+  savedKeyMessage: string | null;
+  savedKeyRetryable: boolean;
+  savedKeyBusy: boolean;
   driveError: { code: DriveErrorCode; message: string } | null;
   busy: boolean;
   folderBusy: "create" | "pick" | null;
@@ -82,7 +92,12 @@ export interface DriveContextValue {
   createNewFolderAndSwitch: (customName: string) => Promise<void>;
   pickFolderAndInit: () => Promise<void>;
   changeFolder: () => Promise<void>;
-  verifyAndSaveGeminiKey: (apiKey: string) => Promise<{ valid: boolean; error?: string }>;
+  verifyAndSaveGeminiKey: (
+    apiKey: string,
+    options?: { remember?: boolean }
+  ) => Promise<{ valid: boolean; error?: string; retryable?: boolean; rememberError?: string }>;
+  retrySavedGeminiKey: () => Promise<void>;
+  removeSavedGeminiKey: () => Promise<{ ok: boolean; error?: string }>;
   clearGeminiKey: () => void;
   enableReadOnlyBrowse: () => void;
   refreshIndex: () => Promise<void>;
@@ -100,27 +115,19 @@ export interface DriveContextValue {
 
 const DriveContext = createContext<DriveContextValue | null>(null);
 
-function readSessionGeminiKey(): string | null {
-  if (typeof window === "undefined") return null;
-  try {
-    const val = window.sessionStorage.getItem(SESSION_GEMINI_KEY)?.trim();
-    return val ? val : null;
-  } catch {
-    return null;
-  }
-}
-
-function writeSessionGeminiKey(key: string | null): void {
+function clearLegacySessionGeminiKey(): void {
   if (typeof window === "undefined") return;
   try {
-    if (key) {
-      window.sessionStorage.setItem(SESSION_GEMINI_KEY, key);
-    } else {
-      window.sessionStorage.removeItem(SESSION_GEMINI_KEY);
-    }
+    window.sessionStorage.removeItem(LEGACY_SESSION_GEMINI_KEY);
   } catch {
     // Ignore sessionStorage restrictions
   }
+}
+
+async function getDriveAccountIdWithRetry(): Promise<string | null> {
+  const first = await getDriveAccountId();
+  if (first) return first;
+  return getDriveAccountId();
 }
 
 export function DriveProvider({ children }: { children: React.ReactNode }) {
@@ -135,6 +142,12 @@ export function DriveProvider({ children }: { children: React.ReactNode }) {
   const [indexFileId, setIndexFileId] = useState<string | null>(null);
   const [driveIndex, setDriveIndex] = useState<DriveIndex | null>(null);
   const [geminiApiKey, setGeminiApiKey] = useState<string | null>(null);
+  const [appDataGranted, setAppDataGranted] = useState(false);
+  const [savedKeyFileId, setSavedKeyFileId] = useState<string | null>(null);
+  const [hasSavedGeminiKey, setHasSavedGeminiKey] = useState(false);
+  const [savedKeyMessage, setSavedKeyMessage] = useState<string | null>(null);
+  const [savedKeyRetryable, setSavedKeyRetryable] = useState(false);
+  const [savedKeyBusy, setSavedKeyBusy] = useState(false);
   const [driveError, setDriveError] = useState<{ code: DriveErrorCode; message: string } | null>(
     null
   );
@@ -149,6 +162,12 @@ export function DriveProvider({ children }: { children: React.ReactNode }) {
   // Remember the last paused action so clicking "Reconnect Drive" retries it cleanly
   const pausedActionRef = useRef<(() => Promise<unknown>) | null>(null);
   const didHydrateRef = useRef(false);
+  // Guards async saved-key loads/verifies against sign-out or account switches
+  const authSessionGenRef = useRef(0);
+  // Opaque Google Drive user permissionId held in memory only to detect account switches
+  const activeAccountIdRef = useRef<string | null>(null);
+  // Temporarily holds an unverified saved key in memory only for Retry after 429/503
+  const pendingSavedKeyRef = useRef<string | null>(null);
 
   const markSyncedNow = useCallback(() => {
     setLastSyncedAt(new Date().toISOString());
@@ -278,6 +297,150 @@ export function DriveProvider({ children }: { children: React.ReactNode }) {
     }
   }, [handleDriveFailure, markSyncedNow]);
 
+  const clearGeminiKeyMemoryState = useCallback(() => {
+    pendingSavedKeyRef.current = null;
+    setGeminiApiKey(null);
+    setSavedKeyFileId(null);
+    setHasSavedGeminiKey(false);
+    setSavedKeyMessage(null);
+    setSavedKeyRetryable(false);
+  }, []);
+
+  const verifyLoadedSavedKey = useCallback(
+    async (fileId: string, apiKey: string, sessionGen: number): Promise<void> => {
+      if (sessionGen !== authSessionGenRef.current) return;
+      setSavedKeyFileId(fileId);
+      setHasSavedGeminiKey(true);
+
+      try {
+        const res = await fetch("/api/verify-key", {
+          method: "POST",
+          headers: { "x-user-api-key": apiKey },
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          valid?: boolean;
+          error?: string;
+          retryable?: boolean;
+        };
+        if (sessionGen !== authSessionGenRef.current) return;
+
+        if (res.ok && data.valid) {
+          pendingSavedKeyRef.current = null;
+          setGeminiApiKey(apiKey);
+          setSavedKeyMessage(null);
+          setSavedKeyRetryable(false);
+          return;
+        }
+
+        setGeminiApiKey(null);
+        if (res.status === 429 || res.status === 503 || data.retryable === true) {
+          // Temporary failure — keep saved key in Drive and allow Retry without calling it rejected
+          pendingSavedKeyRef.current = apiKey;
+          setSavedKeyRetryable(true);
+          setSavedKeyMessage(
+            res.status === 429
+              ? "Couldn't verify your saved Gemini key right now (rate limit reached). Please try again shortly."
+              : "Couldn't verify your saved Gemini key right now (temporarily unavailable). Please try again shortly."
+          );
+          return;
+        }
+
+        if (res.status === 401) {
+          pendingSavedKeyRef.current = null;
+          setSavedKeyRetryable(false);
+          setSavedKeyMessage("Your saved Gemini key was rejected. Please enter a new key.");
+          return;
+        }
+
+        pendingSavedKeyRef.current = apiKey;
+        setSavedKeyRetryable(true);
+        setSavedKeyMessage(
+          "Couldn't verify your saved Gemini key right now. Please try again shortly."
+        );
+      } catch {
+        if (sessionGen !== authSessionGenRef.current) return;
+        setGeminiApiKey(null);
+        pendingSavedKeyRef.current = apiKey;
+        setSavedKeyRetryable(true);
+        setSavedKeyMessage(
+          "Couldn't verify your saved Gemini key right now. Please try again shortly."
+        );
+      }
+    },
+    []
+  );
+
+  /**
+   * Loads gemini-key.json from the hidden Drive appDataFolder (if drive.appdata was granted),
+   * verifies it against /api/verify-key, and places it in JS memory ONLY.
+   * Never logs the key and never blocks sign-in if permission was declined or loading fails.
+   */
+  const loadAndVerifySavedGeminiKey = useCallback(
+    async (granted: boolean, sessionGen: number): Promise<void> => {
+      if (sessionGen !== authSessionGenRef.current) return;
+
+      if (!granted) {
+        pendingSavedKeyRef.current = null;
+        setGeminiApiKey(null);
+        setSavedKeyFileId(null);
+        setHasSavedGeminiKey(false);
+        setSavedKeyRetryable(false);
+        setSavedKeyMessage(
+          "Saved-key permission was declined. You can enter a Gemini key for this session."
+        );
+        return;
+      }
+
+      let loaded: { fileId: string; apiKey: string } | null = null;
+      try {
+        loaded = await loadSavedGeminiKey();
+      } catch (err) {
+        if (sessionGen !== authSessionGenRef.current) return;
+        if (err instanceof DriveApiError && err.code === "TOKEN_EXPIRED") {
+          return;
+        }
+        pendingSavedKeyRef.current = null;
+        setGeminiApiKey(null);
+        setSavedKeyFileId(null);
+        setHasSavedGeminiKey(false);
+        setSavedKeyRetryable(false);
+        setSavedKeyMessage(
+          "Couldn't load your saved key from Google Drive. You can enter a key for this session."
+        );
+        return;
+      }
+
+      if (sessionGen !== authSessionGenRef.current) return;
+      if (!loaded) {
+        pendingSavedKeyRef.current = null;
+        setGeminiApiKey(null);
+        setSavedKeyFileId(null);
+        setHasSavedGeminiKey(false);
+        setSavedKeyRetryable(false);
+        setSavedKeyMessage(null);
+        return;
+      }
+
+      await verifyLoadedSavedKey(loaded.fileId, loaded.apiKey, sessionGen);
+    },
+    [verifyLoadedSavedKey]
+  );
+
+  const retrySavedGeminiKey = useCallback(async (): Promise<void> => {
+    const sessionGen = authSessionGenRef.current;
+    setSavedKeyBusy(true);
+    try {
+      const pendingKey = pendingSavedKeyRef.current;
+      if (pendingKey && savedKeyFileId) {
+        await verifyLoadedSavedKey(savedKeyFileId, pendingKey, sessionGen);
+      } else {
+        await loadAndVerifySavedGeminiKey(hasAppDataScope(), sessionGen);
+      }
+    } finally {
+      setSavedKeyBusy(false);
+    }
+  }, [loadAndVerifySavedGeminiKey, savedKeyFileId, verifyLoadedSavedKey]);
+
   // Wire centralized driveFetch 401 handler -> clear token, preserve current route, show "Reconnect Drive"
   useEffect(() => {
     setDriveTokenExpiredHandler(() => {
@@ -294,48 +457,79 @@ export function DriveProvider({ children }: { children: React.ReactNode }) {
     return () => setDriveTokenExpiredHandler(null);
   }, []);
 
-  // Hydrate Gemini key & tab-scoped OAuth session from sessionStorage on reload,
-  // and preload Google Identity Services so Sign-In popup fires synchronously on click.
+  // Preload Google Identity Services, scrub any legacy sessionStorage Gemini key,
+  // and on tab reload restore Drive setup + load any remembered key from appDataFolder into memory.
   useEffect(() => {
     if (didHydrateRef.current) return;
     didHydrateRef.current = true;
 
     void preloadGoogleIdentity();
-
-    const storedKey = readSessionGeminiKey();
-    if (storedKey) {
-      setGeminiApiKey(storedKey);
-    }
+    clearLegacySessionGeminiKey();
 
     const token = getMemoryAccessToken();
     if (!token || isMemoryTokenExpired()) {
       clearMemoryAccessToken();
+      setAppDataGranted(false);
       setHydrating(false);
       return;
     }
 
-    // Active tab-scoped token survived Ctrl+R -> restore Drive state silently (read-only verify)
+    const granted = hasAppDataScope();
+    const sessionGen = ++authSessionGenRef.current;
+    setAppDataGranted(granted);
     setAuthStatus("signed_in");
-    void discoverExistingDriveSetup().finally(() => {
+
+    void Promise.all([
+      discoverExistingDriveSetup(),
+      loadAndVerifySavedGeminiKey(granted, sessionGen),
+      getDriveAccountId().then((id) => {
+        if (sessionGen === authSessionGenRef.current) {
+          activeAccountIdRef.current = id;
+        }
+      }),
+    ]).finally(() => {
       setHydrating(false);
     });
-  }, [discoverExistingDriveSetup]);
+  }, [discoverExistingDriveSetup, loadAndVerifySavedGeminiKey]);
 
   const signIn = useCallback(async () => {
+    const sessionGen = ++authSessionGenRef.current;
+    activeAccountIdRef.current = null;
+    clearGeminiKeyMemoryState();
+    setAppDataGranted(false);
     setAuthStatus("signing_in");
     setDriveError(null);
     // Start popup request SYNCHRONOUSLY before any await so browsers never block it
     const tokenPromise = requestGoogleAccessToken({ prompt: "" });
     try {
-      await tokenPromise;
-      // Discover Drive setup BEFORE switching authStatus to signed_in so Step 2 never flashes spinning
-      await discoverExistingDriveSetup();
-      setAuthStatus("signed_in");
+      const tokenRes = await tokenPromise;
+      if (sessionGen !== authSessionGenRef.current) return;
+      setAppDataGranted(tokenRes.appDataGranted);
+      // Discover Drive setup & load any saved key BEFORE switching authStatus to signed_in
+      await Promise.all([
+        discoverExistingDriveSetup(),
+        loadAndVerifySavedGeminiKey(tokenRes.appDataGranted, sessionGen),
+        getDriveAccountId().then((id) => {
+          if (sessionGen === authSessionGenRef.current) {
+            activeAccountIdRef.current = id;
+          }
+        }),
+      ]);
+      if (sessionGen !== authSessionGenRef.current) return;
+      if (!isMemoryTokenExpired()) {
+        setAuthStatus("signed_in");
+      }
     } catch (err) {
+      if (sessionGen !== authSessionGenRef.current) return;
       setAuthStatus("signed_out");
       setDriveError(handleDriveFailure(err));
     }
-  }, [discoverExistingDriveSetup, handleDriveFailure]);
+  }, [
+    clearGeminiKeyMemoryState,
+    discoverExistingDriveSetup,
+    handleDriveFailure,
+    loadAndVerifySavedGeminiKey,
+  ]);
 
   const reconnectDrive = useCallback(async () => {
     setDriveError(null);
@@ -343,16 +537,51 @@ export function DriveProvider({ children }: { children: React.ReactNode }) {
     // Start popup request SYNCHRONOUSLY inside click gesture
     const tokenPromise = requestGoogleAccessToken({ prompt: "" });
     try {
-      await tokenPromise;
+      const tokenRes = await tokenPromise;
+      const previousAccountId = activeAccountIdRef.current;
+      const nextAccountId = await getDriveAccountIdWithRetry();
+      const sameVerifiedAccount = Boolean(
+        previousAccountId && nextAccountId && previousAccountId === nextAccountId
+      );
+
+      setAppDataGranted(tokenRes.appDataGranted);
       setAuthStatus("signed_in");
       setSyncStatus("idle");
+
+      if (!sameVerifiedAccount) {
+        const sessionGen = ++authSessionGenRef.current;
+        activeAccountIdRef.current = nextAccountId;
+        pausedActionRef.current = null;
+        clearLegacySessionGeminiKey();
+        clearGeminiKeyMemoryState();
+        clearSelectedFolder();
+        setFolderId(null);
+        setFolderName(null);
+        setIndexFileId(null);
+        setDriveIndex(null);
+        setIsFirstTimeUser(false);
+        setReadOnlyBrowse(false);
+        setLastSyncedAt(null);
+        await Promise.all([
+          discoverExistingDriveSetup(),
+          loadAndVerifySavedGeminiKey(tokenRes.appDataGranted, sessionGen),
+        ]);
+        return;
+      }
 
       const retryFn = pausedActionRef.current;
       pausedActionRef.current = null;
       if (retryFn) {
         await retryFn();
       } else if (!driveIndex) {
-        await discoverExistingDriveSetup();
+        const sessionGen = ++authSessionGenRef.current;
+        await Promise.all([
+          discoverExistingDriveSetup(),
+          loadAndVerifySavedGeminiKey(tokenRes.appDataGranted, sessionGen),
+        ]);
+      } else if (!geminiApiKey && !savedKeyFileId && tokenRes.appDataGranted) {
+        const sessionGen = ++authSessionGenRef.current;
+        await loadAndVerifySavedGeminiKey(tokenRes.appDataGranted, sessionGen);
       }
     } catch (err) {
       setAuthStatus("expired");
@@ -360,11 +589,22 @@ export function DriveProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setBusy(false);
     }
-  }, [discoverExistingDriveSetup, driveIndex, handleDriveFailure]);
+  }, [
+    clearGeminiKeyMemoryState,
+    discoverExistingDriveSetup,
+    driveIndex,
+    geminiApiKey,
+    handleDriveFailure,
+    loadAndVerifySavedGeminiKey,
+    savedKeyFileId,
+  ]);
 
   const signOut = useCallback(() => {
+    authSessionGenRef.current += 1;
+    activeAccountIdRef.current = null;
     const token = getMemoryAccessToken();
     revokeGoogleAccessToken(token);
+    clearLegacySessionGeminiKey();
     pausedActionRef.current = null;
     setAuthStatus("signed_out");
     setIsFirstTimeUser(false);
@@ -376,9 +616,9 @@ export function DriveProvider({ children }: { children: React.ReactNode }) {
     setDriveError(null);
     setSyncStatus("idle");
     setLastSyncedAt(null);
-    setGeminiApiKey(null);
-    writeSessionGeminiKey(null);
-  }, []);
+    setAppDataGranted(false);
+    clearGeminiKeyMemoryState();
+  }, [clearGeminiKeyMemoryState]);
 
   /**
    * User-triggered "Create Folder" during onboarding.
@@ -513,39 +753,136 @@ export function DriveProvider({ children }: { children: React.ReactNode }) {
   }, [pickFolderAndInit]);
 
   const verifyAndSaveGeminiKey = useCallback(
-    async (rawKey: string): Promise<{ valid: boolean; error?: string }> => {
+    async (
+      rawKey: string,
+      options?: { remember?: boolean }
+    ): Promise<{ valid: boolean; error?: string; retryable?: boolean; rememberError?: string }> => {
       const trimmed = rawKey.trim();
       if (!trimmed) {
-        return { valid: false, error: "Please paste your free Gemini API key." };
+        return { valid: false, error: "Please paste your free Gemini API key.", retryable: false };
       }
 
+      const sessionGen = authSessionGenRef.current;
       try {
         const res = await fetch("/api/verify-key", {
           method: "POST",
           headers: { "x-user-api-key": trimmed },
         });
-        const data = (await res.json()) as { valid?: boolean; error?: string };
+        const data = (await res.json().catch(() => ({}))) as {
+          valid?: boolean;
+          error?: string;
+          retryable?: boolean;
+        };
+        if (sessionGen !== authSessionGenRef.current) {
+          return { valid: false, error: "Session changed while verifying key.", retryable: false };
+        }
         if (!res.ok || !data.valid) {
+          if (res.status === 429) {
+            return {
+              valid: false,
+              retryable: true,
+              error: "Gemini rate limit reached right now. Please try again shortly.",
+            };
+          }
+          if (res.status === 503 || data.retryable === true) {
+            return {
+              valid: false,
+              retryable: true,
+              error: "Gemini is temporarily unavailable right now. Please try again shortly.",
+            };
+          }
           return {
             valid: false,
+            retryable: false,
             error: data.error || "Invalid Gemini API key. Check Google AI Studio and try again.",
           };
         }
 
+        pendingSavedKeyRef.current = null;
         setGeminiApiKey(trimmed);
-        writeSessionGeminiKey(trimmed);
+        setSavedKeyMessage(null);
+        setSavedKeyRetryable(false);
+
+        if (options?.remember) {
+          if (!hasAppDataScope()) {
+            const rememberError =
+              "Saved-key permission was declined. Your key is active for this session only.";
+            setSavedKeyMessage(rememberError);
+            setDriveError({ code: "PERMISSION_DENIED", message: rememberError });
+            return { valid: true, rememberError };
+          }
+
+          setSavedKeyBusy(true);
+          try {
+            const fileId = await saveGeminiKeyToAppData(trimmed, savedKeyFileId);
+            if (sessionGen === authSessionGenRef.current) {
+              setSavedKeyFileId(fileId);
+              setHasSavedGeminiKey(true);
+            }
+          } catch (err) {
+            const rememberError =
+              err instanceof DriveApiError && err.code === "PERMISSION_DENIED"
+                ? "Saved-key permission was declined. Your key is active for this session only."
+                : "Couldn't save your key to Google Drive. It is active for this session only.";
+            setSavedKeyMessage(rememberError);
+            setDriveError({
+              code: err instanceof DriveApiError ? err.code : "UNKNOWN",
+              message: rememberError,
+            });
+            return { valid: true, rememberError };
+          } finally {
+            setSavedKeyBusy(false);
+          }
+        }
+
         setIsKeyModalOpen(false);
         return { valid: true };
       } catch {
-        return { valid: false, error: "Network error while verifying key. Please try again." };
+        return {
+          valid: false,
+          retryable: true,
+          error: "Couldn't reach the verification service. Please try again shortly.",
+        };
       }
     },
-    []
+    [savedKeyFileId]
   );
 
-  const clearGeminiKey = useCallback(() => {
+  const removeSavedGeminiKey = useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
+    authSessionGenRef.current += 1;
+    pendingSavedKeyRef.current = null;
     setGeminiApiKey(null);
-    writeSessionGeminiKey(null);
+    setSavedKeyMessage(null);
+    setSavedKeyRetryable(false);
+    clearLegacySessionGeminiKey();
+
+    if (!hasAppDataScope()) {
+      setSavedKeyFileId(null);
+      setHasSavedGeminiKey(false);
+      return { ok: true };
+    }
+
+    setSavedKeyBusy(true);
+    try {
+      await deleteSavedGeminiKey(savedKeyFileId);
+      setSavedKeyFileId(null);
+      setHasSavedGeminiKey(false);
+      return { ok: true };
+    } catch (err) {
+      const mapped = handleDriveFailure(err);
+      setDriveError(mapped);
+      return { ok: false, error: mapped.message };
+    } finally {
+      setSavedKeyBusy(false);
+    }
+  }, [handleDriveFailure, savedKeyFileId]);
+
+  const clearGeminiKey = useCallback(() => {
+    authSessionGenRef.current += 1;
+    pendingSavedKeyRef.current = null;
+    setGeminiApiKey(null);
+    setSavedKeyRetryable(false);
+    clearLegacySessionGeminiKey();
   }, []);
 
   const enableReadOnlyBrowse = useCallback(() => {
@@ -650,6 +987,11 @@ export function DriveProvider({ children }: { children: React.ReactNode }) {
       indexFileId,
       driveIndex,
       geminiApiKey,
+      appDataGranted,
+      hasSavedGeminiKey,
+      savedKeyMessage,
+      savedKeyRetryable,
+      savedKeyBusy,
       driveError,
       busy,
       folderBusy,
@@ -663,6 +1005,8 @@ export function DriveProvider({ children }: { children: React.ReactNode }) {
       pickFolderAndInit,
       changeFolder,
       verifyAndSaveGeminiKey,
+      retrySavedGeminiKey,
+      removeSavedGeminiKey,
       clearGeminiKey,
       enableReadOnlyBrowse,
       refreshIndex,
@@ -689,6 +1033,11 @@ export function DriveProvider({ children }: { children: React.ReactNode }) {
       indexFileId,
       driveIndex,
       geminiApiKey,
+      appDataGranted,
+      hasSavedGeminiKey,
+      savedKeyMessage,
+      savedKeyRetryable,
+      savedKeyBusy,
       driveError,
       busy,
       folderBusy,
@@ -702,6 +1051,8 @@ export function DriveProvider({ children }: { children: React.ReactNode }) {
       pickFolderAndInit,
       changeFolder,
       verifyAndSaveGeminiKey,
+      retrySavedGeminiKey,
+      removeSavedGeminiKey,
       clearGeminiKey,
       enableReadOnlyBrowse,
       refreshIndex,

@@ -1,6 +1,11 @@
 "use client";
 
-import { DRIVE_SCOPE, type DriveErrorCode } from "@/types/drive";
+import {
+  DRIVE_APPDATA_SCOPE,
+  DRIVE_FILE_SCOPE,
+  DRIVE_SCOPE,
+  type DriveErrorCode,
+} from "@/types/drive";
 
 export interface GoogleEnvConfig {
   clientId: string;
@@ -37,20 +42,33 @@ const SESSION_RETURN_TO_KEY = "star_atlas_return_to";
 
 let memoryAccessToken: string | null = null;
 let memoryTokenExpiresAt = 0;
+let memoryAppDataGranted = false;
 
-function readSessionToken(): { accessToken: string; expiresAt: number } | null {
+function readSessionToken(): {
+  accessToken: string;
+  expiresAt: number;
+  appDataGranted: boolean;
+} | null {
   if (typeof window === "undefined") return null;
   try {
     const raw = window.sessionStorage.getItem(SESSION_DRIVE_TOKEN_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as { accessToken?: string; expiresAt?: number };
+    const parsed = JSON.parse(raw) as {
+      accessToken?: string;
+      expiresAt?: number;
+      appDataGranted?: boolean;
+    };
     if (
       typeof parsed.accessToken === "string" &&
       parsed.accessToken.length > 0 &&
       typeof parsed.expiresAt === "number" &&
       Date.now() < parsed.expiresAt
     ) {
-      return { accessToken: parsed.accessToken, expiresAt: parsed.expiresAt };
+      return {
+        accessToken: parsed.accessToken,
+        expiresAt: parsed.expiresAt,
+        appDataGranted: parsed.appDataGranted === true,
+      };
     }
     window.sessionStorage.removeItem(SESSION_DRIVE_TOKEN_KEY);
     return null;
@@ -59,16 +77,21 @@ function readSessionToken(): { accessToken: string; expiresAt: number } | null {
   }
 }
 
-export function setMemoryAccessToken(token: string, expiresInSeconds = 3600): void {
+export function setMemoryAccessToken(
+  token: string,
+  expiresInSeconds = 3600,
+  appDataGranted = false
+): void {
   const expiresAt = Date.now() + Math.max(60, expiresInSeconds - 60) * 1000;
   memoryAccessToken = token;
   memoryTokenExpiresAt = expiresAt;
+  memoryAppDataGranted = appDataGranted;
 
   if (typeof window !== "undefined") {
     try {
       window.sessionStorage.setItem(
         SESSION_DRIVE_TOKEN_KEY,
-        JSON.stringify({ accessToken: token, expiresAt })
+        JSON.stringify({ accessToken: token, expiresAt, appDataGranted })
       );
     } catch {
       // Ignore sessionStorage restrictions
@@ -84,9 +107,24 @@ export function getMemoryAccessToken(): string | null {
   if (restored) {
     memoryAccessToken = restored.accessToken;
     memoryTokenExpiresAt = restored.expiresAt;
+    memoryAppDataGranted = restored.appDataGranted;
     return restored.accessToken;
   }
   return memoryAccessToken;
+}
+
+export function hasAppDataScope(): boolean {
+  if (memoryAccessToken && Date.now() < memoryTokenExpiresAt) {
+    return memoryAppDataGranted;
+  }
+  const restored = readSessionToken();
+  if (restored) {
+    memoryAccessToken = restored.accessToken;
+    memoryTokenExpiresAt = restored.expiresAt;
+    memoryAppDataGranted = restored.appDataGranted;
+    return restored.appDataGranted;
+  }
+  return false;
 }
 
 export function isMemoryTokenExpired(): boolean {
@@ -97,6 +135,7 @@ export function isMemoryTokenExpired(): boolean {
   if (restored) {
     memoryAccessToken = restored.accessToken;
     memoryTokenExpiresAt = restored.expiresAt;
+    memoryAppDataGranted = restored.appDataGranted;
     return false;
   }
   return true;
@@ -105,6 +144,7 @@ export function isMemoryTokenExpired(): boolean {
 export function clearMemoryAccessToken(): void {
   memoryAccessToken = null;
   memoryTokenExpiresAt = 0;
+  memoryAppDataGranted = false;
   if (typeof window !== "undefined") {
     try {
       window.sessionStorage.removeItem(SESSION_DRIVE_TOKEN_KEY);
@@ -331,7 +371,9 @@ export class DriveAuthError extends Error {
 
 let cachedTokenClient: GisTokenClient | null = null;
 let cachedTokenClientId: string | null = null;
-let pendingTokenResolve: ((value: { accessToken: string; expiresIn: number }) => void) | null = null;
+let pendingTokenResolve:
+  | ((value: { accessToken: string; expiresIn: number; appDataGranted: boolean }) => void)
+  | null = null;
 let pendingTokenReject: ((reason: Error) => void) | null = null;
 
 function initCachedTokenClient(clientId: string): GisTokenClient | null {
@@ -376,11 +418,11 @@ function initCachedTokenClient(clientId: string): GisTokenClient | null {
         return;
       }
 
-      const scopeGranted = oauth2.hasGrantedAllScopes
-        ? oauth2.hasGrantedAllScopes(response, DRIVE_SCOPE)
+      const fileScopeGranted = oauth2.hasGrantedAllScopes
+        ? oauth2.hasGrantedAllScopes(response, DRIVE_FILE_SCOPE)
         : (response.scope ?? "").includes("drive.file");
 
-      if (!scopeGranted) {
+      if (!fileScopeGranted) {
         reject?.(
           new DriveAuthError(
             "SCOPE_NOT_GRANTED",
@@ -390,10 +432,14 @@ function initCachedTokenClient(clientId: string): GisTokenClient | null {
         return;
       }
 
+      const appDataGranted = oauth2.hasGrantedAllScopes
+        ? oauth2.hasGrantedAllScopes(response, DRIVE_APPDATA_SCOPE)
+        : (response.scope ?? "").includes("drive.appdata");
+
       const parsedExpires = Number(response.expires_in);
       const expiresIn = Number.isFinite(parsedExpires) && parsedExpires > 0 ? parsedExpires : 3600;
-      setMemoryAccessToken(token, expiresIn);
-      resolve?.({ accessToken: token, expiresIn });
+      setMemoryAccessToken(token, expiresIn, appDataGranted);
+      resolve?.({ accessToken: token, expiresIn, appDataGranted });
     },
     error_callback: (error) => {
       const reject = pendingTokenReject;
@@ -451,11 +497,11 @@ export function preloadGoogleIdentity(): Promise<void> {
 /**
  * Opens the Google OAuth popup synchronously inside a user click gesture when GIS is preloaded,
  * avoiding browser popup blockers caused by an async `await` before `requestAccessToken()`.
- * Requests strictly `https://www.googleapis.com/auth/drive.file` scope.
+ * Requests `drive.file` (required) and `drive.appdata` (optional, for remembered Gemini key).
  */
 export function requestGoogleAccessToken(
   options: { prompt?: "consent" | "select_account" | "" } = {}
-): Promise<{ accessToken: string; expiresIn: number }> {
+): Promise<{ accessToken: string; expiresIn: number; appDataGranted: boolean }> {
   const env = getGoogleEnvConfig();
   if (!env.clientId) {
     return Promise.reject(
@@ -469,22 +515,24 @@ export function requestGoogleAccessToken(
   // Fast synchronous path: GIS already preloaded -> call requestAccessToken directly inside click
   const readyClient = initCachedTokenClient(env.clientId);
   if (readyClient) {
-    return new Promise<{ accessToken: string; expiresIn: number }>((resolve, reject) => {
-      pendingTokenResolve = resolve;
-      pendingTokenReject = reject;
-      try {
-        readyClient.requestAccessToken({ prompt: options.prompt ?? "" });
-      } catch (err) {
-        pendingTokenResolve = null;
-        pendingTokenReject = null;
-        reject(
-          new DriveAuthError(
-            "POPUP_BLOCKED",
-            err instanceof Error ? err.message : "Could not open Google Sign-In popup."
-          )
-        );
+    return new Promise<{ accessToken: string; expiresIn: number; appDataGranted: boolean }>(
+      (resolve, reject) => {
+        pendingTokenResolve = resolve;
+        pendingTokenReject = reject;
+        try {
+          readyClient.requestAccessToken({ prompt: options.prompt ?? "" });
+        } catch (err) {
+          pendingTokenResolve = null;
+          pendingTokenReject = null;
+          reject(
+            new DriveAuthError(
+              "POPUP_BLOCKED",
+              err instanceof Error ? err.message : "Could not open Google Sign-In popup."
+            )
+          );
+        }
       }
-    });
+    );
   }
 
   // Fallback if user clicked before preload finished: load script and initialize cleanly
@@ -494,22 +542,24 @@ export function requestGoogleAccessToken(
       if (!client) {
         throw new DriveAuthError("NETWORK_ERROR", "Google Sign-In failed to initialize.");
       }
-      return new Promise<{ accessToken: string; expiresIn: number }>((resolve, reject) => {
-        pendingTokenResolve = resolve;
-        pendingTokenReject = reject;
-        try {
-          client.requestAccessToken({ prompt: options.prompt ?? "" });
-        } catch {
-          pendingTokenResolve = null;
-          pendingTokenReject = null;
-          reject(
-            new DriveAuthError(
-              "POPUP_BLOCKED",
-              "Google Sign-In popup was blocked because the Google script was still loading. Click Sign in with Google again."
-            )
-          );
+      return new Promise<{ accessToken: string; expiresIn: number; appDataGranted: boolean }>(
+        (resolve, reject) => {
+          pendingTokenResolve = resolve;
+          pendingTokenReject = reject;
+          try {
+            client.requestAccessToken({ prompt: options.prompt ?? "" });
+          } catch {
+            pendingTokenResolve = null;
+            pendingTokenReject = null;
+            reject(
+              new DriveAuthError(
+                "POPUP_BLOCKED",
+                "Google Sign-In popup was blocked because the Google script was still loading. Click Sign in with Google again."
+              )
+            );
+          }
         }
-      });
+      );
     })
     .catch((err) => {
       if (err instanceof DriveAuthError) throw err;

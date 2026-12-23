@@ -4,13 +4,14 @@
 
 ## Architecture Overview
 
-- **Storage (Browser ↔ Google Drive directly):** Uses the narrow `https://www.googleapis.com/auth/drive.file` scope. Each user stores:
+- **Storage (Browser ↔ Google Drive directly):** Uses the narrow `https://www.googleapis.com/auth/drive.file` scope for user files, plus the optional `https://www.googleapis.com/auth/drive.appdata` scope when users opt in to remembering their Gemini key. Each user stores:
   - `index.json` — lightweight dashboard manifest of graphs
   - `graph_<id>.json` — concept graph + chunks (loaded only when opening `/atlas/[id]`)
   - `explanations_<id>.json` — cached constrained explanations (stored separately so generating one explanation never rewrites the graph)
   - `progress_<id>.json` — per-concept timestamped mastery state (Last-Write-Wins so marking & unmarking sync across devices)
   - Source PDFs — uploaded directly from browser to Drive (resumable upload for files > 5 MB)
-- **AI Processing (Stateless Backend):** Every AI route (`/api/verify-key`, `/api/ocr`, `/api/extract`, `/api/merge`, `/api/explain`) requires the user's single free Gemini API key (`x-user-api-key` header) from [Google AI Studio](https://aistudio.google.com/apikey). User keys and Google OAuth tokens are never stored, cached, or logged on the server.
+  - `gemini-key.json` *(optional, hidden `appDataFolder`)* — saved only when the user checks **Remember my key** (unchecked by default); loaded and verified on sign-in, deletable via **Account → Remove saved key**
+- **AI Processing & Key Storage (Stateless Backend):** Every AI route (`/api/verify-key`, `/api/ocr`, `/api/extract`, `/api/merge`, `/api/explain`) requires the user's single free Gemini API key (`x-user-api-key` header) from [Google AI Studio](https://aistudio.google.com/apikey). In the browser, the key is held in **JS memory only** (never `sessionStorage` or `localStorage`) and cleared on sign-out or account switch. User keys and Google OAuth tokens are never stored, cached, or logged on the server.
 - **Demo Mode (`/demo`):** Works with zero sign-in and zero API key using `src/fixtures/sample-40.json`.
 
 ## Required Environment Variables
@@ -25,7 +26,7 @@ NEXT_PUBLIC_GOOGLE_APP_ID=123456789012
 
 | Variable | Description |
 | :--- | :--- |
-| `NEXT_PUBLIC_GOOGLE_CLIENT_ID` | OAuth 2.0 Web Client ID for Google Identity Services (`drive.file` scope). Add your local/prod origins to Authorized JavaScript Origins. |
+| `NEXT_PUBLIC_GOOGLE_CLIENT_ID` | OAuth 2.0 Web Client ID for Google Identity Services (`drive.file` and optional `drive.appdata` scopes). Add your local/prod origins to Authorized JavaScript Origins. |
 | `NEXT_PUBLIC_GOOGLE_PICKER_API_KEY` | Google Cloud API Key with the **Google Picker API** enabled (restrict to HTTP referrers). |
 | `NEXT_PUBLIC_GOOGLE_APP_ID` | **Numeric Google Cloud Project Number** passed to `setAppId()` alongside `setOAuthToken()` so Google Picker works properly with the `drive.file` scope. |
 

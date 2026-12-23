@@ -7,6 +7,9 @@ const EXTRACT_CACHE_KEY = "cache-extract";
 const MERGE_CACHE_KEY = "cache-merge";
 const EXPLAIN_CACHE_KEY = "cache-explain";
 
+export const MERGE_CACHE_VERSION = 2;
+export const EXPLAIN_CACHE_VERSION = 2;
+
 export interface CachedExtractionEntry {
   graph: ConceptGraph;
   chunks: DocumentChunk[];
@@ -55,11 +58,11 @@ export function computeExtractCacheKey(payload: unknown): string {
 }
 
 export function computeMergeCacheKey(payload: unknown): string {
-  return sha256Hex(canonicalJson(payload));
+  return sha256Hex(`merge:v${MERGE_CACHE_VERSION}\n${canonicalJson(payload)}`);
 }
 
 export function computeExplainCacheKey(payload: unknown): string {
-  return sha256Hex(canonicalJson(payload));
+  return sha256Hex(`explain:v${EXPLAIN_CACHE_VERSION}\n${canonicalJson(payload)}`);
 }
 
 export async function getCachedOcrPage(cacheKey: string): Promise<string | null> {
