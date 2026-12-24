@@ -32,7 +32,7 @@ import {
   findIndexFile,
   findIndexFileInFolder,
   findRootFolder,
-  getDriveAccountId,
+  getDriveAccountInfo,
   setDriveTokenExpiredHandler,
   verifyFolderAccessible,
 } from "@/lib/drive/client";
@@ -72,6 +72,7 @@ export interface DriveContextValue {
   folderName: string | null;
   indexFileId: string | null;
   driveIndex: DriveIndex | null;
+  accountEmail: string | null;
   geminiApiKey: string | null;
   appDataGranted: boolean;
   hasSavedGeminiKey: boolean;
@@ -124,10 +125,10 @@ function clearLegacySessionGeminiKey(): void {
   }
 }
 
-async function getDriveAccountIdWithRetry(): Promise<string | null> {
-  const first = await getDriveAccountId();
-  if (first) return first;
-  return getDriveAccountId();
+async function getDriveAccountInfoWithRetry(): Promise<{ id: string | null; email: string | null }> {
+  const first = await getDriveAccountInfo();
+  if (first.id) return first;
+  return getDriveAccountInfo();
 }
 
 export function DriveProvider({ children }: { children: React.ReactNode }) {
@@ -141,6 +142,7 @@ export function DriveProvider({ children }: { children: React.ReactNode }) {
   const [folderName, setFolderName] = useState<string | null>(null);
   const [indexFileId, setIndexFileId] = useState<string | null>(null);
   const [driveIndex, setDriveIndex] = useState<DriveIndex | null>(null);
+  const [accountEmail, setAccountEmail] = useState<string | null>(null);
   const [geminiApiKey, setGeminiApiKey] = useState<string | null>(null);
   const [appDataGranted, setAppDataGranted] = useState(false);
   const [savedKeyFileId, setSavedKeyFileId] = useState<string | null>(null);
@@ -482,9 +484,10 @@ export function DriveProvider({ children }: { children: React.ReactNode }) {
     void Promise.all([
       discoverExistingDriveSetup(),
       loadAndVerifySavedGeminiKey(granted, sessionGen),
-      getDriveAccountId().then((id) => {
+      getDriveAccountInfo().then((info) => {
         if (sessionGen === authSessionGenRef.current) {
-          activeAccountIdRef.current = id;
+          activeAccountIdRef.current = info.id;
+          setAccountEmail(info.email);
         }
       }),
     ]).finally(() => {
@@ -495,6 +498,7 @@ export function DriveProvider({ children }: { children: React.ReactNode }) {
   const signIn = useCallback(async () => {
     const sessionGen = ++authSessionGenRef.current;
     activeAccountIdRef.current = null;
+    setAccountEmail(null);
     clearGeminiKeyMemoryState();
     setAppDataGranted(false);
     setAuthStatus("signing_in");
@@ -509,9 +513,10 @@ export function DriveProvider({ children }: { children: React.ReactNode }) {
       await Promise.all([
         discoverExistingDriveSetup(),
         loadAndVerifySavedGeminiKey(tokenRes.appDataGranted, sessionGen),
-        getDriveAccountId().then((id) => {
+        getDriveAccountInfo().then((info) => {
           if (sessionGen === authSessionGenRef.current) {
-            activeAccountIdRef.current = id;
+            activeAccountIdRef.current = info.id;
+            setAccountEmail(info.email);
           }
         }),
       ]);
@@ -539,7 +544,8 @@ export function DriveProvider({ children }: { children: React.ReactNode }) {
     try {
       const tokenRes = await tokenPromise;
       const previousAccountId = activeAccountIdRef.current;
-      const nextAccountId = await getDriveAccountIdWithRetry();
+      const nextInfo = await getDriveAccountInfoWithRetry();
+      const nextAccountId = nextInfo.id;
       const sameVerifiedAccount = Boolean(
         previousAccountId && nextAccountId && previousAccountId === nextAccountId
       );
@@ -551,6 +557,7 @@ export function DriveProvider({ children }: { children: React.ReactNode }) {
       if (!sameVerifiedAccount) {
         const sessionGen = ++authSessionGenRef.current;
         activeAccountIdRef.current = nextAccountId;
+        setAccountEmail(nextInfo.email);
         pausedActionRef.current = null;
         clearLegacySessionGeminiKey();
         clearGeminiKeyMemoryState();
@@ -574,14 +581,18 @@ export function DriveProvider({ children }: { children: React.ReactNode }) {
       if (retryFn) {
         await retryFn();
       } else if (!driveIndex) {
+        if (nextInfo.email) setAccountEmail(nextInfo.email);
         const sessionGen = ++authSessionGenRef.current;
         await Promise.all([
           discoverExistingDriveSetup(),
           loadAndVerifySavedGeminiKey(tokenRes.appDataGranted, sessionGen),
         ]);
-      } else if (!geminiApiKey && !savedKeyFileId && tokenRes.appDataGranted) {
-        const sessionGen = ++authSessionGenRef.current;
-        await loadAndVerifySavedGeminiKey(tokenRes.appDataGranted, sessionGen);
+      } else {
+        if (nextInfo.email) setAccountEmail(nextInfo.email);
+        if (!geminiApiKey && !savedKeyFileId && tokenRes.appDataGranted) {
+          const sessionGen = ++authSessionGenRef.current;
+          await loadAndVerifySavedGeminiKey(tokenRes.appDataGranted, sessionGen);
+        }
       }
     } catch (err) {
       setAuthStatus("expired");
@@ -602,6 +613,7 @@ export function DriveProvider({ children }: { children: React.ReactNode }) {
   const signOut = useCallback(() => {
     authSessionGenRef.current += 1;
     activeAccountIdRef.current = null;
+    setAccountEmail(null);
     const token = getMemoryAccessToken();
     revokeGoogleAccessToken(token);
     clearLegacySessionGeminiKey();
@@ -679,9 +691,13 @@ export function DriveProvider({ children }: { children: React.ReactNode }) {
       setDriveError(null);
       try {
         const folder = await createStarAtlasFolder(desiredName);
-        const { fileId, index } = await createInitialIndexFile(folder.id);
+        // Clear old folder's index immediately so old graphs never remain if init fails halfway
         setFolderId(folder.id);
         setFolderName(folder.name);
+        setIndexFileId(null);
+        setDriveIndex(null);
+        setLastSyncedAt(null);
+        const { fileId, index } = await createInitialIndexFile(folder.id);
         setIndexFileId(fileId);
         setDriveIndex(index);
         setIsFirstTimeUser(false);
@@ -717,7 +733,16 @@ export function DriveProvider({ children }: { children: React.ReactNode }) {
     try {
       const picked = await openGoogleFolderPicker(token);
       if (!picked) {
-        return; // User cancelled Picker
+        return; // User cancelled Picker — keep current folder intact
+      }
+
+      // Clear old folder's graphs immediately when switching to a different folder
+      if (picked.folderId !== folderId) {
+        setFolderId(picked.folderId);
+        setFolderName(picked.folderName);
+        setIndexFileId(null);
+        setDriveIndex(null);
+        setLastSyncedAt(null);
       }
 
       const idxInPicked = await findIndexFileInFolder(picked.folderId);
@@ -738,6 +763,7 @@ export function DriveProvider({ children }: { children: React.ReactNode }) {
       setFolderName(picked.folderName);
       setIndexFileId(fileId);
       setDriveIndex(index);
+      setIsFirstTimeUser(false);
       saveSelectedFolder(picked.folderId, picked.folderName);
       markSyncedNow();
     } catch (err) {
@@ -746,7 +772,7 @@ export function DriveProvider({ children }: { children: React.ReactNode }) {
       setFolderBusy(null);
       folderInitLockRef.current = false;
     }
-  }, [handleDriveFailure, markSyncedNow]);
+  }, [folderId, handleDriveFailure, markSyncedNow]);
 
   const changeFolder = useCallback(async () => {
     await pickFolderAndInit();
@@ -986,6 +1012,7 @@ export function DriveProvider({ children }: { children: React.ReactNode }) {
       folderName,
       indexFileId,
       driveIndex,
+      accountEmail,
       geminiApiKey,
       appDataGranted,
       hasSavedGeminiKey,
@@ -1032,6 +1059,7 @@ export function DriveProvider({ children }: { children: React.ReactNode }) {
       folderName,
       indexFileId,
       driveIndex,
+      accountEmail,
       geminiApiKey,
       appDataGranted,
       hasSavedGeminiKey,

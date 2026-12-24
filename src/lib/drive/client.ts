@@ -133,18 +133,30 @@ export async function driveFetch(url: string, init: RequestInit = {}): Promise<R
 }
 
 /**
+ * Fetches opaque permissionId (for account-switch detection) and account email (for Settings display)
+ * from Drive's about endpoint using existing drive.file scope. Never logs or persists the email.
+ */
+export async function getDriveAccountInfo(): Promise<{ id: string | null; email: string | null }> {
+  try {
+    const res = await driveFetch(`${DRIVE_API_BASE}/about?fields=user(permissionId,emailAddress)`);
+    const data = (await res.json()) as {
+      user?: { permissionId?: string; emailAddress?: string };
+    };
+    const id = data.user?.permissionId?.trim() || null;
+    const email = data.user?.emailAddress?.trim() || null;
+    return { id, email };
+  } catch {
+    return { id: null, email: null };
+  }
+}
+
+/**
  * Returns an opaque per-Google-account ID (permissionId) to detect account switches
  * without requesting email/profile scopes. Returns null if unavailable.
  */
 export async function getDriveAccountId(): Promise<string | null> {
-  try {
-    const res = await driveFetch(`${DRIVE_API_BASE}/about?fields=user(permissionId)`);
-    const data = (await res.json()) as { user?: { permissionId?: string } };
-    const id = data.user?.permissionId?.trim();
-    return id ? id : null;
-  } catch {
-    return null;
-  }
+  const { id } = await getDriveAccountInfo();
+  return id;
 }
 
 export async function listAppDataFilesByName(name: string): Promise<DriveFileMeta[]> {

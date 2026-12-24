@@ -312,8 +312,8 @@ export default function TermsPage() {
               delete the file.
             </p>
             <p>
-              <strong style={{ color: SAGE_PALETTE.ink }}>How to remove a saved key:</strong> open
-              the Dashboard, click <strong style={{ color: SAGE_PALETTE.ink }}>Account</strong>, and
+              <strong style={{ color: SAGE_PALETTE.ink }}>How to remove a saved key:</strong> open{" "}
+              <strong style={{ color: SAGE_PALETTE.ink }}>Settings</strong> from the Dashboard and
               choose <strong style={{ color: SAGE_PALETTE.ink }}>Remove saved key</strong>. This
               deletes <code className="text-[13px]">gemini-key.json</code> from your Google Drive
               app data and clears the key from memory. You can also delete or revoke the key at any
