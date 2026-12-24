@@ -28,7 +28,7 @@ Follow these rules on the landing page, dashboard, graph, and any new page (reus
 - **Stop rendering when settled & skip hidden objects:** Use `frameloop="demand"` (or stop rAF cleanly once converged) and set `visible = false` for objects at or below `HIDDEN_OPACITY_THRESHOLD`.
 - **DPR cap & reduced motion:** Cap WebGL pixel ratio at `MAX_CANVAS_DPR = 1.5` (`1` on compact/phone viewports) and honor `prefers-reduced-motion: reduce` (disable Lenis and rotational/drift motion).
 - **Dashboard gestures:** One scroll gesture or swipe moves exactly one card and snaps (use `createWheelStepGate` to absorb touchpad momentum).
-- **Graph scrolling & rendering exception:** Do **not** add Lenis on graph routes (`/atlas/[id]`, `/demo`); scrolling there zooms the 3D scene. As an explicit exception to the stop-when-settled rule, the graph canvas may render continuously for its gentle GPU ripple animation — **pause** animation updates when `document.hidden === true` (`visibilitychange`), and disable all ripple/opening motion (falling back to static `frameloop="demand"`) under `prefers-reduced-motion: reduce`.
+- **Graph scrolling & rendering exception:** Do **not** add Lenis on graph routes (`/atlas/[id]`); scrolling there zooms the 3D scene. As an explicit exception to the stop-when-settled rule, the graph canvas may render continuously for its gentle GPU ripple animation — **pause** animation updates when `document.hidden === true` (`visibilitychange`), and disable all ripple/opening motion (falling back to static `frameloop="demand"`) under `prefers-reduced-motion: reduce`.
 
 ## Star Atlas Key Storage Rules
 

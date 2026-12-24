@@ -15,7 +15,6 @@ interface AtlasViewerProps {
   understoodIds: string[];
   onToggleUnderstood: (nodeId: string) => void;
   defaultSelectedNodeId?: string | null;
-  mode: "demo" | "drive";
   backHref?: string;
   backLabel?: string;
   syncStatus?: "idle" | "syncing" | "synced" | "error";
@@ -68,7 +67,6 @@ export function AtlasViewer({
   understoodIds,
   onToggleUnderstood,
   defaultSelectedNodeId,
-  mode,
   backHref,
   backLabel,
   syncStatus = "idle",
@@ -198,13 +196,12 @@ export function AtlasViewer({
         onSelectSearchResult={handleSelectFromSearchOrList}
         backHref={backHref}
         backLabel={backLabel}
-        mode={mode}
         syncStatus={syncStatus}
         isTokenExpired={isTokenExpired}
         onReconnectDrive={onReconnectDrive}
       />
 
-      {mode === "drive" && <ReconnectDriveBanner theme="sage" />}
+      <ReconnectDriveBanner theme="sage" />
 
       <main className="flex min-h-0 flex-1 overflow-hidden max-[700px]:flex-col">
         <section className="h-full w-1/2 min-w-0 max-[700px]:h-[62%] max-[700px]:w-full">
@@ -240,13 +237,12 @@ export function AtlasViewer({
             isUnderstood={selectedNode ? understoodSet.has(selectedNode.id) : false}
             onToggleUnderstood={onToggleUnderstood}
             onSelectNode={handleSelectFromSearchOrList}
-            mode={mode}
             hasGeminiKey={hasGeminiKey}
             explaining={explaining}
             explainStatus={explainStatus}
             explainError={explainError}
             onGenerateExplain={
-              mode === "drive" && onRequestExplain
+              onRequestExplain
                 ? () => void handleExplainClick(Boolean(activeExplanation))
                 : undefined
             }

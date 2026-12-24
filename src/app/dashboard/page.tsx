@@ -141,9 +141,6 @@ export default function DashboardPage() {
           >
             Go to Sign In
           </BracketButton>
-          <BracketButton href="/demo" variant="secondary">
-            Try Demo
-          </BracketButton>
         </div>
       </div>
     );

@@ -543,7 +543,6 @@ function AtlasByIdInner() {
         doc={viewerDoc}
         understoodIds={understoodIds}
         onToggleUnderstood={handleToggleUnderstood}
-        mode="drive"
         backHref="/dashboard"
         backLabel="Dashboard"
         syncStatus={syncStatus}

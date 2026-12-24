@@ -179,9 +179,7 @@ export function MissingGoogleEnvNotice({ missingVars }: { missingVars: string[] 
         Google Drive configuration missing in .env.local
       </div>
       <p className="mt-1.5" style={{ color: ATLAS_PALETTE.textMuted }}>
-        Add the following environment variables to enable Google Sign-In and Drive Picker. You can
-        still click <strong style={{ color: ATLAS_PALETTE.text }}>Try Demo</strong> below with zero
-        setup.
+        Add the following environment variables to enable Google Sign-In and Drive Picker.
       </p>
       <ul className="mt-2 list-disc space-y-0.5 pl-5 font-mono text-[11px]" style={{ color: ATLAS_PALETTE.gold }}>
         {missingVars.map((v) => (

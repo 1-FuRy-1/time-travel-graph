@@ -6,7 +6,6 @@ import {
   ArrowLeft,
   BookOpen,
   CloudOff,
-  KeyRound,
   Layers,
   List,
   RefreshCw,
@@ -27,7 +26,6 @@ interface TopBarProps {
   onSelectSearchResult?: (nodeId: string) => void;
   backHref?: string;
   backLabel?: string;
-  mode?: "demo" | "drive";
   syncStatus?: "idle" | "syncing" | "synced" | "error";
   isTokenExpired?: boolean;
   onReconnectDrive?: () => void;
@@ -43,7 +41,6 @@ export function TopBar({
   onSelectSearchResult,
   backHref,
   backLabel = "Dashboard",
-  mode = "demo",
   syncStatus = "idle",
   isTokenExpired = false,
   onReconnectDrive,
@@ -244,12 +241,12 @@ export function TopBar({
           </div>
         )}
 
-        {mode === "drive" && isTokenExpired && onReconnectDrive ? (
+        {isTokenExpired && onReconnectDrive ? (
           <BracketButton onClick={onReconnectDrive} variant="secondary" size="sm">
             <RefreshCw className="h-3.5 w-3.5" />
             Reconnect
           </BracketButton>
-        ) : mode === "drive" && syncStatus === "error" ? (
+        ) : syncStatus === "error" ? (
           <span
             className="flex items-center gap-1.5 px-2 py-1 text-[11px] font-medium"
             style={{ color: ATLAS_PALETTE.coralDark }}
@@ -260,16 +257,9 @@ export function TopBar({
           </span>
         ) : null}
 
-        {mode === "demo" ? (
-          <BracketButton href="/" variant="primary" size="sm">
-            <KeyRound className="h-3.5 w-3.5" />
-            Sign in
-          </BracketButton>
-        ) : (
-          <Link href="/" className="sr-only">
-            Sign in
-          </Link>
-        )}
+        <Link href="/" className="sr-only">
+          Sign in
+        </Link>
       </nav>
     </header>
   );

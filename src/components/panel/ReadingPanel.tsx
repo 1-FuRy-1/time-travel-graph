@@ -14,7 +14,6 @@ interface ReadingPanelProps {
   isUnderstood: boolean;
   onToggleUnderstood: (nodeId: string) => void;
   onSelectNode: (nodeId: string) => void;
-  mode?: "demo" | "drive";
   hasGeminiKey?: boolean;
   explaining?: boolean;
   explainStatus?: string | null;
@@ -30,7 +29,6 @@ export function ReadingPanel({
   isUnderstood,
   onToggleUnderstood,
   onSelectNode,
-  mode = "demo",
   hasGeminiKey = false,
   explaining = false,
   explainStatus = null,
@@ -136,7 +134,7 @@ export function ReadingPanel({
           >
             {node.label}
           </h1>
-          {mode === "drive" && explanation && onGenerateExplain && (
+          {explanation && onGenerateExplain && (
             <BracketButton
               onClick={hasGeminiKey ? onGenerateExplain : onOpenKeyModal}
               disabled={explaining}
@@ -313,87 +311,68 @@ export function ReadingPanel({
               />
             </div>
 
-            {mode === "drive" ? (
-              <div
-                className="space-y-3 rounded-xl border p-4"
-                style={{
-                  backgroundColor: ATLAS_PALETTE.panelSurface,
-                  borderColor: ATLAS_PALETTE.panelBorder,
-                }}
-              >
-                <p className="text-xs leading-relaxed" style={{ color: ATLAS_PALETTE.textMuted }}>
-                  {hasGeminiKey
-                    ? "Generate a study explanation grounded in your PDF notes and tailored to the prerequisites you already understand."
-                    : "Add your free Gemini API key to generate a PDF-grounded study explanation for this concept."}
-                </p>
+            <div
+              className="space-y-3 rounded-xl border p-4"
+              style={{
+                backgroundColor: ATLAS_PALETTE.panelSurface,
+                borderColor: ATLAS_PALETTE.panelBorder,
+              }}
+            >
+              <p className="text-xs leading-relaxed" style={{ color: ATLAS_PALETTE.textMuted }}>
+                {hasGeminiKey
+                  ? "Generate a study explanation grounded in your PDF notes and tailored to the prerequisites you already understand."
+                  : "Add your free Gemini API key to generate a PDF-grounded study explanation for this concept."}
+              </p>
 
-                {explainError && (
-                  <div className="space-y-2 text-xs" style={{ color: ATLAS_PALETTE.coralDark }}>
-                    <p>{explainError}</p>
-                    {isKeyError && onOpenKeyModal && (
-                      <button
-                        type="button"
-                        onClick={onOpenKeyModal}
-                        className="cursor-pointer font-semibold underline"
-                      >
-                        Enter a valid Gemini key
-                      </button>
-                    )}
-                  </div>
-                )}
-
-                <BracketButton
-                  onClick={!hasGeminiKey || isKeyError ? onOpenKeyModal : onGenerateExplain}
-                  disabled={explaining}
-                  variant="primary"
-                  className="w-full"
-                >
-                  {explaining ? (
-                    <>
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                      {explainStatus || "Generating explanation..."}
-                    </>
-                  ) : isKeyError ? (
-                    <>
-                      <KeyRound className="h-4 w-4" />
-                      Update Gemini Key
-                    </>
-                  ) : explainError && hasGeminiKey ? (
-                    <>
-                      <RefreshCw className="h-4 w-4" />
-                      Retry Explanation
-                    </>
-                  ) : hasGeminiKey ? (
-                    <>
-                      <Sparkles className="h-4 w-4" />
-                      Generate Study Explanation
-                    </>
-                  ) : (
-                    <>
-                      <KeyRound className="h-4 w-4" />
-                      Add Gemini Key to Explain
-                    </>
+              {explainError && (
+                <div className="space-y-2 text-xs" style={{ color: ATLAS_PALETTE.coralDark }}>
+                  <p>{explainError}</p>
+                  {isKeyError && onOpenKeyModal && (
+                    <button
+                      type="button"
+                      onClick={onOpenKeyModal}
+                      className="cursor-pointer font-semibold underline"
+                    >
+                      Enter a valid Gemini key
+                    </button>
                   )}
-                </BracketButton>
-              </div>
-            ) : (
-              <div
-                className="flex items-center justify-between gap-3 rounded-xl border px-3.5 py-3 text-xs"
-                style={{
-                  backgroundColor: ATLAS_PALETTE.panelSurface,
-                  borderColor: ATLAS_PALETTE.panelBorder,
-                  color: ATLAS_PALETTE.textMuted,
-                }}
+                </div>
+              )}
+
+              <BracketButton
+                onClick={!hasGeminiKey || isKeyError ? onOpenKeyModal : onGenerateExplain}
+                disabled={explaining}
+                variant="primary"
+                className="w-full"
               >
-                <span>
-                  Demo preview — sign in with Google and add your free Gemini key for live
-                  explanations.
-                </span>
-                <BracketButton href="/" variant="primary" size="sm">
-                  Sign in
-                </BracketButton>
-              </div>
-            )}
+                {explaining ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    {explainStatus || "Generating explanation..."}
+                  </>
+                ) : isKeyError ? (
+                  <>
+                    <KeyRound className="h-4 w-4" />
+                    Update Gemini Key
+                  </>
+                ) : explainError && hasGeminiKey ? (
+                  <>
+                    <RefreshCw className="h-4 w-4" />
+                    Retry Explanation
+                  </>
+                ) : hasGeminiKey ? (
+                  <>
+                    <Sparkles className="h-4 w-4" />
+                    Generate Study Explanation
+                  </>
+                ) : (
+                  <>
+                    <KeyRound className="h-4 w-4" />
+                    Add Gemini Key to Explain
+                  </>
+                )}
+              </BracketButton>
+            </div>
           </section>
         )}
 

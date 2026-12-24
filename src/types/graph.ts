@@ -80,7 +80,6 @@ export const StoredDocumentSchema = z.object({
   title: z.string(),
   contentHash: z.string(),
   pageRange: PageRangeSchema.optional(),
-  isDemo: z.boolean().optional(),
   isMerged: z.boolean().optional(),
   mergedFromDocIds: z.array(z.string()).optional(),
   createdAt: z.string(),

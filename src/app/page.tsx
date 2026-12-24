@@ -4,7 +4,7 @@ import dynamic from "next/dynamic";
 import Lenis from "lenis";
 import { useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowRight, Loader2 } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import {
   SageFolderStep,
   SageGeminiKeyStep,
@@ -260,9 +260,6 @@ export default function LandingPage() {
         </div>
 
         <nav className="flex items-center gap-3" aria-label="Landing actions">
-          <BracketButton href="/demo" variant="ghost" size="sm" className="hidden sm:inline-flex">
-            Demo
-          </BracketButton>
           <BracketButton
             variant="secondary"
             size="sm"
@@ -321,7 +318,7 @@ export default function LandingPage() {
               style={{ borderColor: SAGE_PALETTE.error, color: SAGE_PALETTE.inkSoft }}
             >
               Google Drive env vars missing in <code>.env.local</code> (
-              {envConfig.missingVars.join(", ")}). Try Demo works immediately.
+              {envConfig.missingVars.join(", ")}).
             </p>
           )}
 
@@ -342,11 +339,6 @@ export default function LandingPage() {
             >
               {isSigningIn && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               {isSigningIn ? "Connecting..." : "Sign in with Google"}
-            </BracketButton>
-
-            <BracketButton href="/demo" variant="secondary">
-              Try Demo
-              <ArrowRight className="h-3.5 w-3.5" />
             </BracketButton>
           </div>
 
@@ -395,11 +387,6 @@ export default function LandingPage() {
             >
               {isSigningIn && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               {isSigningIn ? "Connecting..." : "Sign in with Google"}
-            </BracketButton>
-
-            <BracketButton href="/demo" variant="secondary">
-              Try Demo
-              <ArrowRight className="h-3.5 w-3.5" />
             </BracketButton>
           </div>
         </div>
