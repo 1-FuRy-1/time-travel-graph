@@ -32,17 +32,25 @@ export default function SettingsPage() {
     busy,
     syncStatus,
     geminiApiKey,
+    groqApiKey,
     hasSavedGeminiKey,
+    hasSavedGroqKey,
     savedKeyMessage,
     savedKeyRetryable,
     savedKeyBusy,
+    savedGroqKeyMessage,
+    savedGroqKeyRetryable,
+    savedGroqKeyBusy,
     pickFolderAndInit,
     createNewFolderAndSwitch,
     refreshIndex,
     openKeyModal,
     clearGeminiKey,
+    clearGroqKey,
     retrySavedGeminiKey,
+    retrySavedGroqKey,
     removeSavedGeminiKey,
+    removeSavedGroqKey,
     signOut,
   } = useDrive();
 
@@ -116,9 +124,20 @@ export default function SettingsPage() {
     setKeyActionError(null);
     const res = await removeSavedGeminiKey();
     if (res.ok) {
-      setKeyActionNotice("Saved key removed from Google Drive app data and cleared from memory.");
+      setKeyActionNotice("Saved Gemini key removed from Google Drive app data and cleared from memory.");
     } else {
-      setKeyActionError(res.error || "Could not remove saved key.");
+      setKeyActionError(res.error || "Could not remove saved Gemini key.");
+    }
+  };
+
+  const handleRemoveSavedGroqKey = async () => {
+    setKeyActionNotice(null);
+    setKeyActionError(null);
+    const res = await removeSavedGroqKey();
+    if (res.ok) {
+      setKeyActionNotice("Saved Groq key removed from Google Drive app data and cleared from memory.");
+    } else {
+      setKeyActionError(res.error || "Could not remove saved Groq key.");
     }
   };
 
@@ -298,63 +317,23 @@ export default function SettingsPage() {
             )}
           </section>
 
-          {/* Gemini Key */}
+          {/* API Keys */}
           <section
-            className="space-y-4 rounded-2xl border p-6"
+            className="space-y-5 rounded-2xl border p-6"
             style={{
               backgroundColor: "rgba(255, 255, 255, 0.55)",
               borderColor: SAGE_PALETTE.hairlineStrong,
             }}
           >
-            <div className="space-y-1">
-              <h2 className="text-lg font-semibold tracking-tight">Gemini API Key</h2>
-              <p className="text-sm" style={{ color: SAGE_PALETTE.inkSoft }}>
-                {geminiApiKey ? (
-                  <>
-                    <strong className="font-medium" style={{ color: SAGE_PALETTE.ink }}>
-                      Key active in memory
-                    </strong>{" "}
-                    —{" "}
-                    {hasSavedGeminiKey
-                      ? "saved in your Google Drive app data."
-                      : "not saved (this session only)."}
-                  </>
-                ) : hasSavedGeminiKey ? (
-                  "A saved key exists in your Google Drive app data, but is not currently active in memory."
-                ) : (
-                  "No Gemini API key is active."
-                )}
-              </p>
-            </div>
-
-            {savedKeyMessage && (
-              <div
-                className="space-y-1.5 border-l-2 pl-3 text-xs leading-relaxed"
-                style={{ borderColor: SAGE_PALETTE.error, color: SAGE_PALETTE.error }}
-              >
-                <p>{savedKeyMessage}</p>
-                {savedKeyRetryable && (
-                  <button
-                    type="button"
-                    onClick={() => void retrySavedGeminiKey()}
-                    disabled={savedKeyBusy}
-                    className="inline-flex items-center gap-1.5 font-medium underline underline-offset-4 disabled:opacity-55"
-                    style={{ color: SAGE_PALETTE.ink }}
-                  >
-                    {savedKeyBusy ? (
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                    ) : (
-                      <RefreshCw className="h-3 w-3" />
-                    )}
-                    Retry saved key
-                  </button>
-                )}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-1">
+                <h2 className="text-lg font-semibold tracking-tight">API Keys</h2>
+                <p className="text-xs" style={{ color: SAGE_PALETTE.inkMuted }}>
+                  Manage your Gemini and Groq keys separately. Saved keys live in your Google Drive app data.
+                </p>
               </div>
-            )}
-
-            <div className="flex flex-wrap items-center gap-3">
               <BracketButton
-                variant={geminiApiKey ? "secondary" : "primary"}
+                variant={geminiApiKey && groqApiKey ? "secondary" : "primary"}
                 size="sm"
                 onClick={() => {
                   setKeyActionNotice(null);
@@ -363,38 +342,170 @@ export default function SettingsPage() {
                 }}
               >
                 <KeyRound className="h-3.5 w-3.5" />
-                {geminiApiKey ? "Change Key" : "Add Gemini Key"}
+                {geminiApiKey && groqApiKey ? "Manage Keys" : "Add Missing Key"}
               </BracketButton>
+            </div>
 
-              {geminiApiKey && (
-                <BracketButton
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => {
-                    clearGeminiKey();
-                    setKeyActionError(null);
-                    setKeyActionNotice("Key cleared from memory for this session.");
-                  }}
-                >
-                  Clear key from memory
-                </BracketButton>
-              )}
-
-              {hasSavedGeminiKey && (
-                <BracketButton
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => void handleRemoveSavedKey()}
-                  disabled={savedKeyBusy || isExpired}
-                >
-                  {savedKeyBusy ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            {/* Gemini */}
+            <div
+              className="space-y-3 border-t pt-4"
+              style={{ borderColor: SAGE_PALETTE.hairline }}
+            >
+              <div className="space-y-0.5">
+                <h3 className="text-sm font-semibold">Gemini API Key</h3>
+                <p className="text-xs" style={{ color: SAGE_PALETTE.inkSoft }}>
+                  {geminiApiKey ? (
+                    <>
+                      <strong className="font-medium" style={{ color: SAGE_PALETTE.ink }}>
+                        Active in memory
+                      </strong>{" "}
+                      — {hasSavedGeminiKey ? "saved in Google Drive app data." : "session only."}
+                    </>
+                  ) : hasSavedGeminiKey ? (
+                    "Saved in Google Drive app data, not currently active in memory."
                   ) : (
-                    <Trash2 className="h-3.5 w-3.5" />
+                    "No Gemini key active."
                   )}
-                  Remove saved key
-                </BracketButton>
+                </p>
+              </div>
+
+              {savedKeyMessage && (
+                <div
+                  className="space-y-1.5 border-l-2 pl-3 text-xs leading-relaxed"
+                  style={{ borderColor: SAGE_PALETTE.error, color: SAGE_PALETTE.error }}
+                >
+                  <p>{savedKeyMessage}</p>
+                  {savedKeyRetryable && (
+                    <button
+                      type="button"
+                      onClick={() => void retrySavedGeminiKey()}
+                      disabled={savedKeyBusy}
+                      className="inline-flex items-center gap-1.5 font-medium underline underline-offset-4 disabled:opacity-55"
+                      style={{ color: SAGE_PALETTE.ink }}
+                    >
+                      {savedKeyBusy ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <RefreshCw className="h-3 w-3" />
+                      )}
+                      Retry saved key
+                    </button>
+                  )}
+                </div>
               )}
+
+              <div className="flex flex-wrap items-center gap-3">
+                {geminiApiKey && (
+                  <BracketButton
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      clearGeminiKey();
+                      setKeyActionError(null);
+                      setKeyActionNotice("Gemini key cleared from memory for this session.");
+                    }}
+                  >
+                    Clear from memory
+                  </BracketButton>
+                )}
+
+                {hasSavedGeminiKey && (
+                  <BracketButton
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => void handleRemoveSavedKey()}
+                    disabled={savedKeyBusy || isExpired}
+                  >
+                    {savedKeyBusy ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Trash2 className="h-3.5 w-3.5" />
+                    )}
+                    Remove saved Gemini key
+                  </BracketButton>
+                )}
+              </div>
+            </div>
+
+            {/* Groq */}
+            <div
+              className="space-y-3 border-t pt-4"
+              style={{ borderColor: SAGE_PALETTE.hairline }}
+            >
+              <div className="space-y-0.5">
+                <h3 className="text-sm font-semibold">Groq API Key</h3>
+                <p className="text-xs" style={{ color: SAGE_PALETTE.inkSoft }}>
+                  {groqApiKey ? (
+                    <>
+                      <strong className="font-medium" style={{ color: SAGE_PALETTE.ink }}>
+                        Active in memory
+                      </strong>{" "}
+                      — {hasSavedGroqKey ? "saved in Google Drive app data." : "session only."}
+                    </>
+                  ) : hasSavedGroqKey ? (
+                    "Saved in Google Drive app data, not currently active in memory."
+                  ) : (
+                    "No Groq key active."
+                  )}
+                </p>
+              </div>
+
+              {savedGroqKeyMessage && (
+                <div
+                  className="space-y-1.5 border-l-2 pl-3 text-xs leading-relaxed"
+                  style={{ borderColor: SAGE_PALETTE.error, color: SAGE_PALETTE.error }}
+                >
+                  <p>{savedGroqKeyMessage}</p>
+                  {savedGroqKeyRetryable && (
+                    <button
+                      type="button"
+                      onClick={() => void retrySavedGroqKey()}
+                      disabled={savedGroqKeyBusy}
+                      className="inline-flex items-center gap-1.5 font-medium underline underline-offset-4 disabled:opacity-55"
+                      style={{ color: SAGE_PALETTE.ink }}
+                    >
+                      {savedGroqKeyBusy ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <RefreshCw className="h-3 w-3" />
+                      )}
+                      Retry saved key
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-3">
+                {groqApiKey && (
+                  <BracketButton
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      clearGroqKey();
+                      setKeyActionError(null);
+                      setKeyActionNotice("Groq key cleared from memory for this session.");
+                    }}
+                  >
+                    Clear from memory
+                  </BracketButton>
+                )}
+
+                {hasSavedGroqKey && (
+                  <BracketButton
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => void handleRemoveSavedGroqKey()}
+                    disabled={savedGroqKeyBusy || isExpired}
+                  >
+                    {savedGroqKeyBusy ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Trash2 className="h-3.5 w-3.5" />
+                    )}
+                    Remove saved Groq key
+                  </BracketButton>
+                )}
+              </div>
             </div>
 
             {keyActionNotice && (

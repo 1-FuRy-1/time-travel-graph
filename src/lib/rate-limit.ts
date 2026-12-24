@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { NextRequest } from "next/server";
 import { UPLOAD_LIMITS } from "@/config/limits";
 
-export type RateLimitBucket = "verify-key" | "extract" | "merge" | "explain" | "ocr";
+export type RateLimitBucket = "verify-key" | "verify-groq-key" | "extract" | "merge" | "explain" | "ocr";
 
 const WINDOW_MS = 60_000;
 const requestTimestamps = new Map<string, number[]>();
@@ -20,6 +20,7 @@ const requestTimestamps = new Map<string, number[]>();
  */
 export const RATE_LIMIT_CONFIG: Record<RateLimitBucket, { perUser: number; perIp: number }> = {
   "verify-key": { perUser: 15, perIp: 60 },
+  "verify-groq-key": { perUser: 15, perIp: 60 },
   extract: { perUser: 40, perIp: 160 },
   merge: { perUser: 25, perIp: 100 },
   explain: { perUser: 60, perIp: 240 },
@@ -60,7 +61,8 @@ function pruneExpired(cutoff: number): void {
  */
 export function checkBurstRateLimit(
   req: NextRequest,
-  bucket: RateLimitBucket
+  bucket: RateLimitBucket,
+  explicitApiKey?: string | null
 ): { allowed: boolean; retryAfterSec: number; remaining: number } {
   const now = Date.now();
   const cutoff = now - WINDOW_MS;
@@ -69,7 +71,7 @@ export function checkBurstRateLimit(
   const ipKey = `ip:${bucket}:${getClientIp(req)}`;
   const ipRecent = (requestTimestamps.get(ipKey) ?? []).filter((ts) => ts > cutoff);
 
-  const userApiKey = getRequiredUserApiKey(req);
+  const userApiKey = explicitApiKey?.trim() || getRequiredUserApiKey(req);
   const userKey = userApiKey ? `user:${bucket}:${hashApiKey(userApiKey)}` : null;
   const userRecent = userKey
     ? (requestTimestamps.get(userKey) ?? []).filter((ts) => ts > cutoff)
@@ -121,6 +123,15 @@ export function checkBurstRateLimit(
  */
 export function getRequiredUserApiKey(req: NextRequest): string | null {
   const raw = req.headers.get("x-user-api-key")?.trim();
+  return raw ? raw : null;
+}
+
+/**
+ * Reads the required user Groq API key from `x-user-groq-key`.
+ * Returns trimmed string or null if missing/empty. Never logs the key.
+ */
+export function getRequiredUserGroqApiKey(req: NextRequest): string | null {
+  const raw = req.headers.get("x-user-groq-key")?.trim();
   return raw ? raw : null;
 }
 

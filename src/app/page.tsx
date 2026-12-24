@@ -225,7 +225,7 @@ export default function LandingPage() {
               Folder
             </span>
             <span style={{ color: setupStep === "api_key" ? SAGE_PALETTE.ink : SAGE_PALETTE.inkMuted, fontWeight: setupStep === "api_key" ? 700 : 400 }}>
-              Key
+              Keys
             </span>
           </div>
         </header>

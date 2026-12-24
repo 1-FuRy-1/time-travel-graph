@@ -21,13 +21,16 @@ import {
 } from "@/lib/drive/client";
 import {
   DRIVE_GEMINI_KEY_FILENAME,
+  DRIVE_GROQ_KEY_FILENAME,
   DriveExplanationsFileSchema,
   DriveGeminiKeyFileSchema,
+  DriveGroqKeyFileSchema,
   DriveGraphFileSchema,
   DriveIndexSchema,
   DriveProgressFileSchema,
   type DriveExplanationsFile,
   type DriveGeminiKeyFile,
+  type DriveGroqKeyFile,
   type DriveGraphFile,
   type DriveIndex,
   type DriveIndexGraphEntry,
@@ -527,6 +530,64 @@ export async function deleteSavedGeminiKey(existingFileId?: string | null): Prom
   if (existingFileId) ids.add(existingFileId);
 
   const files = await listAppDataFilesByName(DRIVE_GEMINI_KEY_FILENAME);
+  for (const f of files) {
+    ids.add(f.id);
+  }
+
+  for (const id of ids) {
+    await deleteDriveFile(id);
+  }
+}
+
+// --- Saved Groq API key in separate appDataFolder file (never overwrites gemini-key.json, never logged) ---
+
+export async function loadSavedGroqKey(): Promise<{ fileId: string; apiKey: string } | null> {
+  const files = await listAppDataFilesByName(DRIVE_GROQ_KEY_FILENAME);
+  const file = files[0];
+  if (!file) return null;
+
+  const data = await downloadJsonFile(file.id, DriveGroqKeyFileSchema);
+  const apiKey = data.apiKey.trim();
+  if (!apiKey) return null;
+  return { fileId: file.id, apiKey };
+}
+
+export async function saveGroqKeyToAppData(
+  apiKey: string,
+  existingFileId?: string | null
+): Promise<string> {
+  const payload: DriveGroqKeyFile = {
+    schemaVersion: 1,
+    apiKey: apiKey.trim(),
+    updatedAt: new Date().toISOString(),
+  };
+
+  if (existingFileId) {
+    try {
+      const updated = await updateJsonFile(existingFileId, payload);
+      return updated.id || existingFileId;
+    } catch (err) {
+      if (!(err instanceof DriveApiError && err.code === "FILE_NOT_FOUND")) {
+        throw err;
+      }
+    }
+  }
+
+  const existing = await listAppDataFilesByName(DRIVE_GROQ_KEY_FILENAME);
+  if (existing[0]) {
+    const updated = await updateJsonFile(existing[0].id, payload);
+    return updated.id || existing[0].id;
+  }
+
+  const created = await createAppDataJsonFile(DRIVE_GROQ_KEY_FILENAME, payload);
+  return created.id;
+}
+
+export async function deleteSavedGroqKey(existingFileId?: string | null): Promise<void> {
+  const ids = new Set<string>();
+  if (existingFileId) ids.add(existingFileId);
+
+  const files = await listAppDataFilesByName(DRIVE_GROQ_KEY_FILENAME);
   for (const f of files) {
     ids.add(f.id);
   }

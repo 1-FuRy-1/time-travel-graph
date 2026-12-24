@@ -15,6 +15,7 @@ export const DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file";
 export const DRIVE_APPDATA_SCOPE = "https://www.googleapis.com/auth/drive.appdata";
 export const DRIVE_SCOPE = `${DRIVE_FILE_SCOPE} ${DRIVE_APPDATA_SCOPE}`;
 export const DRIVE_GEMINI_KEY_FILENAME = "gemini-key.json";
+export const DRIVE_GROQ_KEY_FILENAME = "groq-key.json";
 
 export const DriveGeminiKeyFileSchema = z.object({
   schemaVersion: z.literal(1),
@@ -22,6 +23,13 @@ export const DriveGeminiKeyFileSchema = z.object({
   updatedAt: z.string(),
 });
 export type DriveGeminiKeyFile = z.infer<typeof DriveGeminiKeyFileSchema>;
+
+export const DriveGroqKeyFileSchema = z.object({
+  schemaVersion: z.literal(1),
+  apiKey: z.string().min(1),
+  updatedAt: z.string(),
+});
+export type DriveGroqKeyFile = z.infer<typeof DriveGroqKeyFileSchema>;
 
 export const DriveFileRoleSchema = z.enum([
   "index",

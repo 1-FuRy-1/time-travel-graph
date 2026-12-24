@@ -10,8 +10,8 @@
   - `explanations_<id>.json` — cached constrained explanations (stored separately so generating one explanation never rewrites the graph)
   - `progress_<id>.json` — per-concept timestamped mastery state (Last-Write-Wins so marking & unmarking sync across devices)
   - Source PDFs — uploaded directly from browser to Drive (resumable upload for files > 5 MB)
-  - `gemini-key.json` *(optional, hidden `appDataFolder`)* — saved only when the user checks **Remember my key** (unchecked by default); loaded and verified on sign-in, deletable via **Settings → Remove saved key**
-- **AI Processing & Key Storage (Stateless Backend):** Every AI route (`/api/verify-key`, `/api/ocr`, `/api/extract`, `/api/merge`, `/api/explain`) requires the user's single free Gemini API key (`x-user-api-key` header) from [Google AI Studio](https://aistudio.google.com/apikey). In the browser, the key is held in **JS memory only** (never `sessionStorage` or `localStorage`) and cleared on sign-out or account switch. User keys and Google OAuth tokens are never stored, cached, or logged on the server.
+  - `gemini-key.json` & `groq-key.json` *(optional, hidden `appDataFolder`)* — saved separately only when the user checks **Remember my keys** (unchecked by default); loaded and verified independently on sign-in, deletable via **Settings → Remove saved Gemini/Groq key**
+- **AI Processing & Key Storage (Stateless Backend):** AI processing routes (`/api/verify-key`, `/api/ocr`, `/api/extract`, `/api/merge`, `/api/explain`) require the user's free Gemini API key (`x-user-api-key` header) from [Google AI Studio](https://aistudio.google.com/apikey). `/api/verify-groq-key` verifies the user's free Groq API key (`x-user-groq-key` header) from [Groq Console](https://console.groq.com/keys) using Groq's zero-token `/openai/v1/models` endpoint (no notes or explanations sent to Groq yet). In the browser, both keys are held in **JS memory only** (never `sessionStorage` or `localStorage`) and cleared on sign-out or account switch. User keys and Google OAuth tokens are never stored, cached, or logged on the server.
 
 ## Required Environment Variables
 

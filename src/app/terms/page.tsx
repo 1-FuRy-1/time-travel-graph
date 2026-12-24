@@ -6,7 +6,7 @@ import { SAGE_PALETTE } from "@/styles/sage-tokens";
 export const metadata: Metadata = {
   title: "Terms & Privacy — Star Atlas",
   description:
-    "How Star Atlas stores files in your Google Drive, caches processed content on the server, sends data to Google's Gemini API, and handles API keys.",
+    "How Star Atlas stores files in your Google Drive, caches processed content on the server, sends data to Google's Gemini API and Groq, and handles API keys.",
 };
 
 export default function TermsPage() {
@@ -117,8 +117,8 @@ export default function TermsPage() {
               request has identical content (for merge and explain, version-2 hashes cover the
               inputs that affect the result). The shared cache does{" "}
               <strong style={{ color: SAGE_PALETTE.ink }}>not</strong> store your Google OAuth
-              token, your Gemini API key, your Google account ID/email, or your Drive folder/file
-              IDs.
+              token, your Gemini or Groq API keys, your Google account ID/email, or your Drive
+              folder/file IDs.
             </p>
             <p>
               <strong style={{ color: SAGE_PALETTE.ink }}>Retention:</strong> There is currently no
@@ -129,38 +129,44 @@ export default function TermsPage() {
 
           <section className="space-y-3">
             <h2 className="text-lg font-semibold tracking-tight" style={{ color: SAGE_PALETTE.ink }}>
-              3. Content sent to Google&apos;s Gemini API (and Wikipedia)
+              3. Content sent to Google&apos;s Gemini API, Groq, and Wikipedia
             </h2>
             <p>
-              Every AI request is routed through the Star Atlas backend using your own Gemini API
-              key sent in the <code className="text-[13px]">x-user-api-key</code> header. Our
-              server does not store or log your raw API key. Depending on the action, the server
-              sends the following to Google&apos;s Gemini API:
+              Every AI request is routed through the Star Atlas backend using your own API keys sent
+              in request headers (<code className="text-[13px]">x-user-api-key</code> for Gemini and{" "}
+              <code className="text-[13px]">x-user-groq-key</code> for Groq). Our server does not
+              store or log your raw API keys. Depending on the action, the server currently sends:
             </p>
             <ul className="list-disc space-y-1.5 pl-5">
               <li>
-                <strong style={{ color: SAGE_PALETTE.ink }}>OCR:</strong> compressed JPEG images of
-                scanned or handwritten pages.
+                <strong style={{ color: SAGE_PALETTE.ink }}>Gemini OCR:</strong> compressed JPEG
+                images of scanned or handwritten pages.
               </li>
               <li>
-                <strong style={{ color: SAGE_PALETTE.ink }}>Concept extraction:</strong> extracted
-                text chunks and section/page metadata from your PDF.
+                <strong style={{ color: SAGE_PALETTE.ink }}>Gemini concept extraction:</strong>{" "}
+                extracted text chunks and section/page metadata from your PDF.
               </li>
               <li>
-                <strong style={{ color: SAGE_PALETTE.ink }}>Merging:</strong> concept titles,
+                <strong style={{ color: SAGE_PALETTE.ink }}>Gemini merging:</strong> concept titles,
                 summaries, origins, and graph structure (without raw chunk text).
               </li>
               <li>
-                <strong style={{ color: SAGE_PALETTE.ink }}>Explanations:</strong> target concept
-                details, prerequisite and downstream concept titles/summaries, relevant PDF page
-                excerpts, and (for external concepts) a fetched Wikipedia summary.
+                <strong style={{ color: SAGE_PALETTE.ink }}>Gemini explanations:</strong> target
+                concept details, prerequisite and downstream concept titles/summaries, relevant PDF
+                page excerpts, and (for external concepts) a fetched Wikipedia summary.
+              </li>
+              <li>
+                <strong style={{ color: SAGE_PALETTE.ink }}>Groq key verification only:</strong> a
+                zero-token <code className="text-[13px]">GET /openai/v1/models</code> request with
+                your key in the <code className="text-[13px]">Authorization: Bearer</code> header.
+                Star Atlas does not currently send PDF text or explanations to Groq.
               </li>
             </ul>
             <p>
               For concepts marked as external foundations, the server also sends the concept&apos;s
               lookup title to Wikipedia&apos;s public API to retrieve a short summary. For
               temporary rate limiting and per-minute pacing, the server holds only an in-memory
-              SHA-256 hash of your API key; it is not written to disk or logged.
+              SHA-256 hash of each API key; it is not written to disk or logged.
             </p>
           </section>
 
@@ -237,7 +243,53 @@ export default function TermsPage() {
 
           <section className="space-y-3">
             <h2 className="text-lg font-semibold tracking-tight" style={{ color: SAGE_PALETTE.ink }}>
-              5. Age requirement (18+)
+              5. Groq API data use, privacy, and age requirement
+            </h2>
+            <p>
+              Right now Star Atlas calls Groq only to verify your key (
+              <code className="text-[13px]">GET /openai/v1/models</code>, which uses zero model
+              tokens and sends no notes or explanations). Under Groq&apos;s legal documentation:
+            </p>
+            <ul className="list-disc space-y-1.5 pl-5">
+              <li>
+                By default, standard Groq API inference inputs and outputs are not retained and are
+                not used to train models. Groq states it may temporarily log inputs/outputs for up
+                to 30 days strictly to troubleshoot errors or investigate abuse (unless Zero Data
+                Retention is enabled in Data Controls).
+              </li>
+              <li>
+                You must be <strong style={{ color: SAGE_PALETTE.ink }}>18 years of age or older</strong>{" "}
+                to use GroqCloud / Groq Cloud Services.
+              </li>
+            </ul>
+            <p>
+              Read the{" "}
+              <a
+                href="https://groq.com/privacy-policy"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-medium underline underline-offset-4"
+                style={{ color: SAGE_PALETTE.ink }}
+              >
+                Groq Privacy Policy
+              </a>{" "}
+              (website, account, and metadata) and{" "}
+              <a
+                href="https://console.groq.com/docs/legal"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-medium underline underline-offset-4"
+                style={{ color: SAGE_PALETTE.ink }}
+              >
+                Groq Cloud Legal Documentation
+              </a>{" "}
+              (Groq Services Agreement, Acceptable Use Policy, and DPA) for full details.
+            </p>
+          </section>
+
+          <section className="space-y-3">
+            <h2 className="text-lg font-semibold tracking-tight" style={{ color: SAGE_PALETTE.ink }}>
+              6. Gemini age requirement (18+)
             </h2>
             <p>
               Google&apos;s{" "}
@@ -253,17 +305,16 @@ export default function TermsPage() {
               state that you must be{" "}
               <strong style={{ color: SAGE_PALETTE.ink }}>18 years of age or older</strong> to use
               the Gemini API, and API clients must not be directed toward or likely to be accessed
-              by individuals under 18. Do not use Star Atlas with a Gemini API key if you are under
-              18.
+              by individuals under 18. Do not use Star Atlas if you are under 18.
             </p>
           </section>
 
           <section className="space-y-3">
             <h2 className="text-lg font-semibold tracking-tight" style={{ color: SAGE_PALETTE.ink }}>
-              6. Use a key from a project with no billing
+              7. Use keys from projects with no billing
             </h2>
             <p>
-              Star Atlas is intended to be used with a free-tier key created in{" "}
+              Star Atlas is intended to be used with free-tier keys created in{" "}
               <a
                 href="https://aistudio.google.com/apikey"
                 target="_blank"
@@ -272,11 +323,21 @@ export default function TermsPage() {
                 style={{ color: SAGE_PALETTE.ink }}
               >
                 Google AI Studio
+              </a>{" "}
+              and the{" "}
+              <a
+                href="https://console.groq.com/keys"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-medium underline underline-offset-4"
+                style={{ color: SAGE_PALETTE.ink }}
+              >
+                Groq Console
               </a>
-              . Use a key from a Google Cloud project that has{" "}
+              . Use keys from projects with{" "}
               <strong style={{ color: SAGE_PALETTE.ink }}>no billing account linked</strong> so you
               cannot incur unexpected API charges. You are responsible for any usage, quotas, or
-              charges associated with the API key you provide. See Google&apos;s{" "}
+              charges associated with the API keys you provide. See Google&apos;s{" "}
               <a
                 href="https://ai.google.dev/gemini-api/docs/billing"
                 target="_blank"
@@ -284,7 +345,7 @@ export default function TermsPage() {
                 className="underline underline-offset-4"
                 style={{ color: SAGE_PALETTE.ink }}
               >
-                billing documentation
+                Gemini billing documentation
               </a>{" "}
               for how project billing works.
             </p>
@@ -292,32 +353,35 @@ export default function TermsPage() {
 
           <section className="space-y-3">
             <h2 className="text-lg font-semibold tracking-tight" style={{ color: SAGE_PALETTE.ink }}>
-              7. How saved API keys work and how to remove them
+              8. How saved API keys work and how to remove them
             </h2>
             <p>
-              By default, your Gemini API key is held in{" "}
-              <strong style={{ color: SAGE_PALETTE.ink }}>JavaScript memory only</strong>. It is
-              never written to <code className="text-[13px]">sessionStorage</code>,{" "}
-              <code className="text-[13px]">localStorage</code>, or cookies, and is cleared when you
-              reload the tab, sign out, or switch Google accounts.
+              By default, both your Gemini and Groq API keys are held in{" "}
+              <strong style={{ color: SAGE_PALETTE.ink }}>JavaScript memory only</strong>. Neither
+              key is ever written to <code className="text-[13px]">sessionStorage</code>,{" "}
+              <code className="text-[13px]">localStorage</code>, or cookies, and both are cleared
+              when you reload the tab, sign out, or switch Google accounts.
             </p>
             <p>
-              Only if you tick <strong style={{ color: SAGE_PALETTE.ink }}>Remember my key</strong>{" "}
+              Only if you tick <strong style={{ color: SAGE_PALETTE.ink }}>Remember my keys</strong>{" "}
               (unchecked by default) and allow the optional{" "}
-              <code className="text-[13px]">drive.appdata</code> scope, Star Atlas saves your key to{" "}
-              <code className="text-[13px]">gemini-key.json</code> in your own Google Drive&apos;s
-              hidden app data folder (<code className="text-[13px]">appDataFolder</code>). On
-              sign-in or reload, Star Atlas loads and verifies that file before putting the key into
-              memory. Temporary rate-limit/outage errors or key rejections do not automatically
-              delete the file.
+              <code className="text-[13px]">drive.appdata</code> scope, Star Atlas saves each key
+              separately inside your own Google Drive&apos;s hidden app data folder (
+              <code className="text-[13px]">appDataFolder</code>):{" "}
+              <code className="text-[13px]">gemini-key.json</code> for Gemini and{" "}
+              <code className="text-[13px]">groq-key.json</code> for Groq. Adding or removing one
+              key never overwrites the other. On sign-in or reload, Star Atlas loads and verifies
+              each saved file separately before putting valid keys into memory. Temporary
+              rate-limit/outage errors or key rejections do not automatically delete saved key
+              files.
             </p>
             <p>
-              <strong style={{ color: SAGE_PALETTE.ink }}>How to remove a saved key:</strong> open{" "}
+              <strong style={{ color: SAGE_PALETTE.ink }}>How to remove saved keys:</strong> open{" "}
               <strong style={{ color: SAGE_PALETTE.ink }}>Settings</strong> from the Dashboard and
-              choose <strong style={{ color: SAGE_PALETTE.ink }}>Remove saved key</strong>. This
-              deletes <code className="text-[13px]">gemini-key.json</code> from your Google Drive
-              app data and clears the key from memory. You can also delete or revoke the key at any
-              time in{" "}
+              choose <strong style={{ color: SAGE_PALETTE.ink }}>Remove saved Gemini key</strong>{" "}
+              and/or <strong style={{ color: SAGE_PALETTE.ink }}>Remove saved Groq key</strong>.
+              Each deletes only its own file from your Google Drive app data and clears that key
+              from memory. You can also delete or revoke keys at any time in{" "}
               <a
                 href="https://aistudio.google.com/apikey"
                 target="_blank"
@@ -326,8 +390,18 @@ export default function TermsPage() {
                 style={{ color: SAGE_PALETTE.ink }}
               >
                 Google AI Studio
-              </a>{" "}
-              or revoke Star Atlas&apos;s Google Drive access in{" "}
+              </a>
+              , the{" "}
+              <a
+                href="https://console.groq.com/keys"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline underline-offset-4"
+                style={{ color: SAGE_PALETTE.ink }}
+              >
+                Groq Console
+              </a>
+              , or revoke Star Atlas&apos;s Google Drive access in{" "}
               <a
                 href="https://myaccount.google.com/permissions"
                 target="_blank"
@@ -349,7 +423,7 @@ export default function TermsPage() {
 
           <section className="space-y-3">
             <h2 className="text-lg font-semibold tracking-tight" style={{ color: SAGE_PALETTE.ink }}>
-              8. AI answers can be wrong
+              9. AI answers can be wrong
             </h2>
             <p>
               OCR transcriptions, extracted prerequisite graphs, and explanations are generated by
