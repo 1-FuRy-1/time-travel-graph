@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -111,36 +111,41 @@ export default function DashboardPage() {
     }
   };
 
-  if (hydrating) {
+  const shouldRedirectToLanding =
+    !hydrating && (authStatus === "signed_out" || (authStatus !== "expired" && !driveIndex));
+
+  useEffect(() => {
+    if (!shouldRedirectToLanding) return;
+    saveReturnRoute("/dashboard");
+    router.replace("/");
+  }, [router, shouldRedirectToLanding]);
+
+  if (hydrating || shouldRedirectToLanding) {
     return (
       <div
         className="font-sage flex h-screen w-screen flex-col items-center justify-center gap-3"
         style={{ background: SAGE_PALETTE.backdropGradient, color: SAGE_PALETTE.inkSoft }}
       >
         <Loader2 className="h-5 w-5 animate-spin" style={{ color: SAGE_PALETTE.ink }} />
-        <span className="text-xs tracking-[0.06em] uppercase">Restoring session...</span>
+        <span className="text-xs tracking-[0.06em] uppercase">
+          {hydrating ? "Restoring session..." : "Redirecting..."}
+        </span>
       </div>
     );
   }
 
-  if (authStatus === "signed_out" || !driveIndex) {
+  if (!driveIndex) {
     return (
       <div
-        className="font-sage flex h-screen w-screen flex-col items-center justify-center p-6 text-center"
+        className="font-sage flex h-screen w-screen flex-col"
         style={{ background: SAGE_PALETTE.backdropGradient, color: SAGE_PALETTE.ink }}
       >
-        <h1 className="text-3xl font-semibold tracking-tight">Sign in to view your graphs</h1>
-        <p className="mt-2 max-w-sm text-sm" style={{ color: SAGE_PALETTE.inkSoft }}>
-          Sign in with Google to load your Drive folder.
-        </p>
-        <div className="mt-6 flex items-center gap-4">
-          <BracketButton
-            href="/"
-            variant="primary"
-            onClick={() => saveReturnRoute("/dashboard")}
-          >
-            Go to Sign In
-          </BracketButton>
+        <ReconnectDriveBanner theme="sage" />
+        <div className="flex flex-1 flex-col items-center justify-center p-6 text-center">
+          <h1 className="text-2xl font-semibold tracking-tight">Google Drive connection expired</h1>
+          <p className="mt-2 max-w-sm text-sm" style={{ color: SAGE_PALETTE.inkSoft }}>
+            Use Reconnect Drive above to restore access to your folder.
+          </p>
         </div>
       </div>
     );

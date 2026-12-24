@@ -2,7 +2,7 @@
 
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { AlertTriangle, Loader2, RefreshCw } from "lucide-react";
 import { AtlasViewer } from "@/components/atlas/AtlasViewer";
 import { GeminiKeyModal, ReconnectDriveBanner } from "@/components/drive/DriveGate";
@@ -45,6 +45,7 @@ function findMatchingEntry(
 
 function AtlasByIdInner() {
   const params = useParams<{ id: string }>();
+  const router = useRouter();
   const graphId = decodeURIComponent(params.id ?? "");
 
   const {
@@ -388,40 +389,42 @@ function AtlasByIdInner() {
     setRetryToken((t) => t + 1);
   };
 
-  if (hydrating) {
+  const shouldRedirectToLanding =
+    !hydrating && (authStatus === "signed_out" || (authStatus !== "expired" && !driveIndex));
+
+  useEffect(() => {
+    if (!shouldRedirectToLanding) return;
+    saveReturnRoute(`/atlas/${encodeURIComponent(graphId)}`);
+    router.replace("/");
+  }, [graphId, router, shouldRedirectToLanding]);
+
+  if (hydrating || shouldRedirectToLanding) {
     return (
       <div
         className="font-sage flex h-screen w-screen flex-col items-center justify-center gap-3"
         style={{ background: ATLAS_PALETTE.backdropGradient, color: ATLAS_PALETTE.textMuted }}
       >
         <Loader2 className="h-6 w-6 animate-spin" style={{ color: ATLAS_PALETTE.text }} />
-        <span className="text-sm">Restoring your Google Drive session...</span>
+        <span className="text-sm">
+          {hydrating ? "Restoring your Google Drive session..." : "Redirecting..."}
+        </span>
       </div>
     );
   }
 
-  if (authStatus === "signed_out" || !driveIndex) {
+  if (!driveIndex) {
     return (
       <div
-        className="font-sage flex h-screen w-screen flex-col items-center justify-center p-6 text-center"
+        className="font-sage flex h-screen w-screen flex-col"
         style={{ background: ATLAS_PALETTE.backdropGradient, color: ATLAS_PALETTE.text }}
       >
-        <h1 className="text-2xl font-semibold">Sign in required</h1>
-        <p className="mt-2 max-w-sm text-sm" style={{ color: ATLAS_PALETTE.textMuted }}>
-          Sign in with Google to open graphs saved in your Drive folder.
-        </p>
-        <Link
-          href="/"
-          onClick={() => saveReturnRoute(`/atlas/${encodeURIComponent(graphId)}`)}
-          className="mt-5 rounded-md border px-4 py-2 text-sm font-semibold"
-          style={{
-            backgroundColor: ATLAS_PALETTE.lime,
-            borderColor: ATLAS_PALETTE.text,
-            color: ATLAS_PALETTE.text,
-          }}
-        >
-          Go to Sign In
-        </Link>
+        <ReconnectDriveBanner theme="sage" />
+        <div className="flex flex-1 flex-col items-center justify-center p-6 text-center">
+          <h1 className="text-2xl font-semibold">Google Drive connection expired</h1>
+          <p className="mt-2 max-w-sm text-sm" style={{ color: ATLAS_PALETTE.textMuted }}>
+            Use Reconnect Drive above to resume loading this graph.
+          </p>
+        </div>
       </div>
     );
   }

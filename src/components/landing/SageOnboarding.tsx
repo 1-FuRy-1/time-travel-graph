@@ -218,14 +218,6 @@ export function SageGeminiKeyStep({
           </button>
         </div>
 
-        <p className="text-xs leading-relaxed" style={{ color: SAGE_PALETTE.inkMuted }}>
-          Your PDFs and progress are saved in your Google Drive. To avoid repeat processing, our
-          server also keeps text and explanations generated from your PDFs, including any names or
-          emails printed in them, and reuses them only for identical content. PDF content is sent
-          to Google&apos;s Gemini using your key. On Gemini&apos;s free tier, Google may use it to
-          improve its products, and human reviewers may read it.
-        </p>
-
         <label
           htmlFor="sage-remember-key"
           className="flex cursor-pointer items-center gap-2 text-xs"

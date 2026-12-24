@@ -1,6 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
+import Link from "next/link";
 import Lenis from "lenis";
 import { useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
@@ -46,6 +47,7 @@ export default function LandingPage() {
   const wakeCanvasRef = useRef<(() => void) | null>(null);
   const stepScrollRef = useRef<((nowMs: number) => boolean) | null>(null);
   const onProgressFrameRef = useRef<((p: number) => void) | null>(null);
+  const scrollToEndRef = useRef<(() => void) | null>(null);
 
   const heroRef = useRef<HTMLElement | null>(null);
   const closingRef = useRef<HTMLElement | null>(null);
@@ -137,6 +139,19 @@ export default function LandingPage() {
         1,
         Math.max(0, window.scrollY / maxScrollRef.current)
       );
+      applyProgressToDom(scrollProgressRef.current);
+      wakeCanvasRef.current?.();
+    };
+
+    scrollToEndRef.current = () => {
+      const target = maxScrollRef.current;
+      if (lenis) {
+        lenis.scrollTo(target, { immediate: true });
+      } else {
+        window.scrollTo({ top: target, behavior: "auto" });
+      }
+      scrollProgressRef.current = 1;
+      applyProgressToDom(1);
       wakeCanvasRef.current?.();
     };
 
@@ -171,6 +186,7 @@ export default function LandingPage() {
     return () => {
       onProgressFrameRef.current = null;
       stepScrollRef.current = null;
+      scrollToEndRef.current = null;
       window.removeEventListener("scroll", updateFromNativeScroll);
       window.removeEventListener("wheel", wakeForInput);
       window.removeEventListener("touchmove", wakeForInput);
@@ -258,17 +274,6 @@ export default function LandingPage() {
             Star Atlas
           </span>
         </div>
-
-        <nav className="flex items-center gap-3" aria-label="Landing actions">
-          <BracketButton
-            variant="secondary"
-            size="sm"
-            onClick={() => void signIn()}
-            disabled={isSigningIn || !envConfig.clientId}
-          >
-            {isSigningIn ? "Connecting..." : "Sign in"}
-          </BracketButton>
-        </nav>
       </header>
 
       {/* Precision vertical tick ruler along the right edge (updated via DOM refs, zero setState) */}
@@ -311,53 +316,14 @@ export default function LandingPage() {
           >
             Turn lecture PDFs and handwritten notes into layered prerequisite maps.
           </p>
-
-          {!envConfig.configured && (
-            <p
-              className="max-w-sm border-l-2 pl-3 text-[12px] leading-relaxed"
-              style={{ borderColor: SAGE_PALETTE.error, color: SAGE_PALETTE.inkSoft }}
-            >
-              Google Drive env vars missing in <code>.env.local</code> (
-              {envConfig.missingVars.join(", ")}).
-            </p>
-          )}
-
-          {driveError && (
-            <p
-              className="max-w-sm border-l-2 pl-3 text-[12px] leading-relaxed"
-              style={{ borderColor: SAGE_PALETTE.error, color: SAGE_PALETTE.error }}
-            >
-              {driveError.message}
-            </p>
-          )}
-
-          <div className="flex flex-wrap items-center gap-4 pt-2">
-            <BracketButton
-              variant="primary"
-              onClick={() => void signIn()}
-              disabled={isSigningIn || !envConfig.clientId}
-            >
-              {isSigningIn && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              {isSigningIn ? "Connecting..." : "Sign in with Google"}
-            </BracketButton>
-          </div>
-
-          <p
-            className="max-w-md pt-2 text-[11.5px] leading-[1.55]"
-            style={{ color: SAGE_PALETTE.inkMuted }}
-          >
-            Your PDFs and progress are saved in your Google Drive. To avoid repeat processing, our
-            server also keeps text and explanations generated from your PDFs, including any names or
-            emails printed in them, and reuses them only for identical content. PDF content is sent
-            to Google&apos;s Gemini using your key. On Gemini&apos;s free tier, Google may use it
-            to improve its products, and human reviewers may read it.
-          </p>
         </div>
       </section>
 
       {/* Closing beat when scrolled down (updated via DOM ref, GPU-composited) */}
       <section
+        id="sign-in"
         ref={closingRef}
+        onFocusCapture={() => scrollToEndRef.current?.()}
         className="fixed inset-y-0 left-0 z-20 flex w-full max-w-2xl flex-col justify-center px-6 will-change-transform sm:px-12"
         style={{ opacity: 0, pointerEvents: "none", transform: "translate3d(0, 22px, 0)" }}
       >
@@ -379,18 +345,54 @@ export default function LandingPage() {
             from your own foundations.
           </p>
 
-          <div className="flex flex-wrap items-center gap-4 pt-1">
+          {!envConfig.configured && (
+            <p
+              className="max-w-sm border-l-2 pl-3 text-[12px] leading-relaxed"
+              style={{ borderColor: SAGE_PALETTE.error, color: SAGE_PALETTE.inkSoft }}
+            >
+              Google Drive env vars missing in <code>.env.local</code> (
+              {envConfig.missingVars.join(", ")}).
+            </p>
+          )}
+
+          {driveError && (
+            <p
+              className="max-w-sm border-l-2 pl-3 text-[12px] leading-relaxed"
+              style={{ borderColor: SAGE_PALETTE.error, color: SAGE_PALETTE.error }}
+            >
+              {driveError.message}
+            </p>
+          )}
+
+          <div className="space-y-3 pt-1">
             <BracketButton
               variant="primary"
+              aria-describedby="terms-reminder"
               onClick={() => void signIn()}
               disabled={isSigningIn || !envConfig.clientId}
             >
               {isSigningIn && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               {isSigningIn ? "Connecting..." : "Sign in with Google"}
             </BracketButton>
+
+            <p
+              id="terms-reminder"
+              className="max-w-sm text-[12px] leading-[1.55]"
+              style={{ color: SAGE_PALETTE.inkMuted }}
+            >
+              Please go through our Terms &amp; Privacy before using Star Atlas.
+            </p>
           </div>
         </div>
       </section>
+
+      <Link
+        href="/terms"
+        className="fixed right-6 bottom-5 z-30 text-[11.5px] font-medium underline-offset-4 transition-opacity hover:underline focus-visible:underline sm:right-12"
+        style={{ color: SAGE_PALETTE.inkMuted }}
+      >
+        Terms &amp; Privacy
+      </Link>
 
       {/* Scroll runway driving the 3D ribbon -> folded layers choreography */}
       <div className="relative z-10 h-[235vh] w-full sm:h-[260vh]" aria-hidden="true" />

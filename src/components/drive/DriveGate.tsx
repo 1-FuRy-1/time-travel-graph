@@ -698,14 +698,6 @@ export function GeminiKeySetupCard({
           </button>
         </div>
 
-        <p className="font-atlas-sans text-xs leading-relaxed" style={{ color: ATLAS_PALETTE.textMuted }}>
-          Your PDFs and progress are saved in your Google Drive. To avoid repeat processing, our
-          server also keeps text and explanations generated from your PDFs, including any names or
-          emails printed in them, and reuses them only for identical content. PDF content is sent
-          to Google&apos;s Gemini using your key. On Gemini&apos;s free tier, Google may use it to
-          improve its products, and human reviewers may read it.
-        </p>
-
         <label
           htmlFor="card-remember-key"
           className="font-atlas-sans flex cursor-pointer items-center gap-2 text-xs"
@@ -934,14 +926,6 @@ export function GeminiKeyModal({ theme = "dark" }: { theme?: "dark" | "sage" } =
                 {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
               </button>
             </div>
-
-            <p className="text-[11.5px] leading-relaxed" style={{ color: SAGE_PALETTE.inkMuted }}>
-              Your PDFs and progress are saved in your Google Drive. To avoid repeat processing, our
-              server also keeps text and explanations generated from your PDFs, including any names
-              or emails printed in them, and reuses them only for identical content. PDF content is
-              sent to Google&apos;s Gemini using your key. On Gemini&apos;s free tier, Google may
-              use it to improve its products, and human reviewers may read it.
-            </p>
 
             <label
               htmlFor="modal-remember-key"

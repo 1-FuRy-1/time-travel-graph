@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import Link from "next/link";
 import {
   ArrowLeft,
   BookOpen,
@@ -256,10 +255,6 @@ export function TopBar({
             Save failed
           </span>
         ) : null}
-
-        <Link href="/" className="sr-only">
-          Sign in
-        </Link>
       </nav>
     </header>
   );
