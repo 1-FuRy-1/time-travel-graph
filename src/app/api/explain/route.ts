@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
+import { GEMINI_EXPLAIN_MODEL_CHAIN } from "@/config/gemini";
+import { GROQ_EXPLAIN_MODEL } from "@/config/groq";
 import { UPLOAD_LIMITS } from "@/config/limits";
 import {
   computeExplainCacheKey,
@@ -6,6 +8,7 @@ import {
   saveCachedExplanation,
 } from "@/lib/cache";
 import { getAncestorIds } from "@/lib/graph";
+import { generateGroqExplanation, GroqApiError } from "@/lib/groq";
 import {
   GeminiApiError,
   generateConstrainedExplanation,
@@ -13,23 +16,30 @@ import {
 } from "@/lib/llm";
 import { sanitizeExplanationText } from "@/lib/math-render";
 import {
+  computeGroqSourceCharBudget,
+  EXPLANATION_PROMPT_VERSION,
+  trimSourceChunksForGroq,
+} from "@/lib/prompts";
+import {
   checkBurstRateLimit,
   getRequiredUserApiKey,
+  getRequiredUserGroqApiKey,
   isRequestBodyTooLarge,
 } from "@/lib/rate-limit";
 import { fetchWikipediaSummary } from "@/lib/wikipedia";
 import { ExplainRequestSchema } from "@/types/drive";
-import type { ConceptGraph, ConceptNode, ExplainResponse } from "@/types/graph";
+import type { ConceptGraph, ConceptNode, DocumentChunk, ExplainResponse } from "@/types/graph";
 
 export const maxDuration = 60;
 
 export async function POST(req: NextRequest) {
-  const userApiKey = getRequiredUserApiKey(req);
-  if (!userApiKey) {
+  const groqApiKey = getRequiredUserGroqApiKey(req);
+  const geminiApiKey = getRequiredUserApiKey(req);
+  if (!groqApiKey && !geminiApiKey) {
     return NextResponse.json({ error: "MISSING_API_KEY" }, { status: 401 });
   }
 
-  const rate = checkBurstRateLimit(req, "explain");
+  const rate = checkBurstRateLimit(req, "explain", geminiApiKey ?? groqApiKey);
   if (!rate.allowed) {
     return NextResponse.json(
       { code: "RATE_LIMITED", error: "Too many explanation requests. Please slow down." },
@@ -148,58 +158,182 @@ export async function POST(req: NextRequest) {
         ? await fetchWikipediaSummary(targetNode.wikiQuery || targetNode.label)
         : null;
 
-    // Cache strictly by server-computed SHA-256 of every explanation input and output-affecting field
-    const cacheKey = computeExplainCacheKey({
-      targetNode: {
-        id: targetNode.id,
-        label: targetNode.label,
-        shortSummary: targetNode.shortSummary,
-        difficulty: targetNode.difficulty,
-        origin: targetNode.origin,
-        wikiQuery: targetNode.wikiQuery ?? null,
-        depth: targetNode.depth,
-        sourceChunkIds: [...targetNode.sourceChunkIds],
-      },
-      knownNodes: knownNodes.map((n) => ({
-        id: n.id,
-        label: n.label,
-        shortSummary: n.shortSummary,
-      })),
-      missingNodes: missingNodes.map((n) => ({
-        id: n.id,
-        label: n.label,
-        shortSummary: n.shortSummary,
-      })),
-      downstreamNodes: downstreamNodes.map((n) => ({
-        id: n.id,
-        label: n.label,
-        shortSummary: n.shortSummary,
-      })),
-      sourceChunks: sourceChunks.map((c) => ({
-        id: c.id,
-        docId: c.docId,
-        index: c.index,
-        sectionTitle: c.sectionTitle,
-        pageNumber: c.pageNumber ?? null,
-        content: c.content,
-      })),
-      externalReference: externalReference
-        ? {
-            title: externalReference.title,
-            summary: externalReference.summary,
-            url: externalReference.url,
+    // Cache strictly by server-computed SHA-256 of provider, model, prompt version, and all inputs
+    const makeExplainCacheKey = (
+      provider: "groq" | "gemini",
+      model: string,
+      chunksUsed: DocumentChunk[]
+    ) =>
+      computeExplainCacheKey({
+        provider,
+        model,
+        promptVersion: EXPLANATION_PROMPT_VERSION,
+        targetNode: {
+          id: targetNode.id,
+          label: targetNode.label,
+          shortSummary: targetNode.shortSummary,
+          difficulty: targetNode.difficulty,
+          origin: targetNode.origin,
+          wikiQuery: targetNode.wikiQuery ?? null,
+          depth: targetNode.depth,
+          sourceChunkIds: [...targetNode.sourceChunkIds],
+        },
+        knownNodes: knownNodes.map((n) => ({
+          id: n.id,
+          label: n.label,
+          shortSummary: n.shortSummary,
+        })),
+        missingNodes: missingNodes.map((n) => ({
+          id: n.id,
+          label: n.label,
+          shortSummary: n.shortSummary,
+        })),
+        downstreamNodes: downstreamNodes.map((n) => ({
+          id: n.id,
+          label: n.label,
+          shortSummary: n.shortSummary,
+        })),
+        sourceChunks: chunksUsed.map((c) => ({
+          id: c.id,
+          docId: c.docId,
+          index: c.index,
+          sectionTitle: c.sectionTitle,
+          pageNumber: c.pageNumber ?? null,
+          content: c.content,
+        })),
+        externalReference: externalReference
+          ? {
+              title: externalReference.title,
+              summary: externalReference.summary,
+              url: externalReference.url,
+            }
+          : null,
+      });
+
+    let groqError: GroqApiError | null = null;
+
+    // 1. Primary path: Groq (trimmed to stay safely inside free-tier per-minute token limits)
+    if (groqApiKey) {
+      const groqBudgetChars = computeGroqSourceCharBudget({
+        targetNode,
+        knownNodes,
+        missingNodes,
+        downstreamNodes,
+        externalReference,
+      });
+      const groqTrim = trimSourceChunksForGroq(
+        sourceChunks,
+        targetNode.sourceChunkIds,
+        groqBudgetChars
+      );
+      const groqCacheKey = makeExplainCacheKey("groq", GROQ_EXPLAIN_MODEL, groqTrim.chunks);
+
+      if (!bypassCache) {
+        const cachedGroq = await getCachedExplanation(groqCacheKey);
+        if (cachedGroq) {
+          return NextResponse.json(
+            {
+              ...cachedGroq,
+              explanation: sanitizeExplanationText(cachedGroq.explanation),
+              analogy: sanitizeExplanationText(cachedGroq.analogy),
+              provider: cachedGroq.provider ?? "groq",
+              model: cachedGroq.model ?? GROQ_EXPLAIN_MODEL,
+              promptVersion: cachedGroq.promptVersion ?? EXPLANATION_PROMPT_VERSION,
+              cached: true,
+            },
+            { status: 200 }
+          );
+        }
+      }
+
+      try {
+        const groqOutput = await generateGroqExplanation({
+          targetNode,
+          knownNodes,
+          missingNodes,
+          downstreamNodes,
+          sourceChunks: groqTrim.chunks,
+          externalReference,
+          sourceTrimmed: groqTrim.trimmed,
+          apiKey: groqApiKey,
+          model: GROQ_EXPLAIN_MODEL,
+        });
+
+        const result: ExplainResponse = {
+          targetNodeId: targetNode.id,
+          targetLabel: targetNode.label,
+          origin: targetNode.origin,
+          explanation: groqOutput.explanation,
+          analogy: groqOutput.analogy,
+          knownPrereqsUsed: groqOutput.knownPrereqsUsed,
+          missingPrereqsFlagged: groqOutput.missingPrereqsFlagged,
+          sourceChunks: groqTrim.chunks,
+          externalReference,
+          provider: "groq",
+          model: groqOutput.model,
+          promptVersion: EXPLANATION_PROMPT_VERSION,
+          sourceTrimmed: groqTrim.trimmed,
+          cached: false,
+        };
+
+        await saveCachedExplanation(groqCacheKey, result);
+        return NextResponse.json(result, { status: 200 });
+      } catch (err) {
+        if (err instanceof GroqApiError) {
+          if (!err.shouldFallbackToGemini) {
+            return NextResponse.json(
+              { error: err.message, retryable: err.retryable, provider: "groq" },
+              { status: err.status }
+            );
           }
-        : null,
-    });
+          groqError = err;
+          if (!geminiApiKey) {
+            return NextResponse.json(
+              { error: err.message, retryable: err.retryable, provider: "groq" },
+              { status: err.status }
+            );
+          }
+          console.warn(
+            `[explain] Falling back from Groq to Gemini status=${err.status}`
+          );
+        } else {
+          if (!geminiApiKey) {
+            return NextResponse.json(
+              { error: "Groq is temporarily unavailable right now. Please try again shortly.", retryable: true },
+              { status: 503 }
+            );
+          }
+          groqError = new GroqApiError(
+            503,
+            "Groq is temporarily unavailable right now. Please try again shortly.",
+            { retryable: true, shouldFallbackToGemini: true }
+          );
+          console.warn("[explain] Falling back from Groq to Gemini status=503");
+        }
+      }
+    }
+
+    // 2. Fallback path: Gemini (uses existing 15 req/min pacer and GEMINI_EXPLAIN_MODEL_CHAIN)
+    if (!geminiApiKey) {
+      return NextResponse.json({ error: "MISSING_API_KEY" }, { status: 401 });
+    }
 
     if (!bypassCache) {
-      const cached = await getCachedExplanation(cacheKey);
-      if (cached) {
+      const primaryGeminiCacheKey = makeExplainCacheKey(
+        "gemini",
+        GEMINI_EXPLAIN_MODEL_CHAIN[0],
+        sourceChunks
+      );
+      const cachedGemini = await getCachedExplanation(primaryGeminiCacheKey);
+      if (cachedGemini) {
         return NextResponse.json(
           {
-            ...cached,
-            explanation: sanitizeExplanationText(cached.explanation),
-            analogy: sanitizeExplanationText(cached.analogy),
+            ...cachedGemini,
+            explanation: sanitizeExplanationText(cachedGemini.explanation),
+            analogy: sanitizeExplanationText(cachedGemini.analogy),
+            provider: cachedGemini.provider ?? "gemini",
+            model: cachedGemini.model ?? GEMINI_EXPLAIN_MODEL_CHAIN[0],
+            promptVersion: cachedGemini.promptVersion ?? EXPLANATION_PROMPT_VERSION,
             cached: true,
           },
           { status: 200 }
@@ -207,42 +341,87 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const llmOutput = await generateConstrainedExplanation({
-      targetNode,
-      knownNodes,
-      missingNodes,
-      downstreamNodes,
-      sourceChunks,
-      externalReference,
-      apiKey: userApiKey,
-    });
+    try {
+      const llmOutput = await generateConstrainedExplanation({
+        targetNode,
+        knownNodes,
+        missingNodes,
+        downstreamNodes,
+        sourceChunks,
+        externalReference,
+        apiKey: geminiApiKey,
+      });
 
-    const result: ExplainResponse = {
-      targetNodeId: targetNode.id,
-      targetLabel: targetNode.label,
-      origin: targetNode.origin,
-      explanation: llmOutput.explanation,
-      analogy: llmOutput.analogy,
-      knownPrereqsUsed: llmOutput.knownPrereqsUsed,
-      missingPrereqsFlagged: llmOutput.missingPrereqsFlagged,
-      sourceChunks,
-      externalReference,
-      cached: false,
-    };
+      const result: ExplainResponse = {
+        targetNodeId: targetNode.id,
+        targetLabel: targetNode.label,
+        origin: targetNode.origin,
+        explanation: llmOutput.explanation,
+        analogy: llmOutput.analogy,
+        knownPrereqsUsed: llmOutput.knownPrereqsUsed,
+        missingPrereqsFlagged: llmOutput.missingPrereqsFlagged,
+        sourceChunks,
+        externalReference,
+        provider: "gemini",
+        model: llmOutput.model,
+        promptVersion: EXPLANATION_PROMPT_VERSION,
+        sourceTrimmed: false,
+        cached: false,
+      };
 
-    await saveCachedExplanation(cacheKey, result);
-    return NextResponse.json(result, { status: 200 });
+      const geminiCacheKey = makeExplainCacheKey("gemini", llmOutput.model, sourceChunks);
+      await saveCachedExplanation(geminiCacheKey, result);
+      return NextResponse.json(result, { status: 200 });
+    } catch (geminiErr) {
+      if (geminiErr instanceof MissingApiKeyError) {
+        return NextResponse.json({ error: "MISSING_API_KEY" }, { status: 401 });
+      }
+      if (geminiErr instanceof GeminiApiError) {
+        if (geminiErr.status === 401 || geminiErr.status === 403) {
+          return NextResponse.json(
+            { error: geminiErr.message, retryable: false, provider: "gemini" },
+            { status: geminiErr.status }
+          );
+        }
+        if (groqError) {
+          const bothRateLimited = groqError.status === 429 && geminiErr.status === 429;
+          return NextResponse.json(
+            {
+              error: bothRateLimited
+                ? "Both Groq and Gemini rate limits are reached right now. Please try again shortly."
+                : "Both Groq and Gemini are temporarily unavailable right now. Please try again shortly.",
+              retryable: true,
+            },
+            { status: bothRateLimited ? 429 : 503 }
+          );
+        }
+        return NextResponse.json(
+          { error: geminiErr.message, retryable: geminiErr.retryable, provider: "gemini" },
+          { status: geminiErr.status }
+        );
+      }
+
+      // Invalid/unparseable Gemini JSON or schema mismatch — never cached
+      console.warn("[explain] Gemini returned an unreadable explanation.");
+      if (groqError) {
+        return NextResponse.json(
+          {
+            error: "Both Groq and Gemini are temporarily unavailable right now. Please try again shortly.",
+            retryable: true,
+          },
+          { status: 503 }
+        );
+      }
+      return NextResponse.json(
+        { error: "Could not parse the AI explanation. Please retry.", retryable: true },
+        { status: 502 }
+      );
+    }
   } catch (error) {
     if (error instanceof MissingApiKeyError) {
       return NextResponse.json({ error: "MISSING_API_KEY" }, { status: 401 });
     }
-    if (error instanceof GeminiApiError) {
-      return NextResponse.json(
-        { error: error.message, retryable: error.retryable },
-        { status: error.status }
-      );
-    }
-    console.error("[api/explain] Unexpected error:", error);
+    console.error("[api/explain] Unexpected error:", error instanceof Error ? error.name : "UnknownError");
     return NextResponse.json(
       { error: "Failed to generate explanation. Please retry.", retryable: true },
       { status: 500 }

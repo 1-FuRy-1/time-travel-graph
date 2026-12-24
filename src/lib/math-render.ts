@@ -1,13 +1,39 @@
 import katex from "katex";
 
 /**
+ * Removes stray LLM backslash artifacts in plain prose (`\'` -> `'`, trailing `\` at line ends
+ * or solo `\` on blank lines) while leaving math (`$$...$$`, `$...$`) and inline code spans
+ * untouched so real LaTeX (`\Theta`, `\frac`, `\\` in matrices) is preserved intact.
+ */
+function stripStrayProseBackslashes(input: string): string {
+  const safe = input.replaceAll("\0", "");
+  const stashed: string[] = [];
+  const stash = (raw: string): string => {
+    const id = stashed.length;
+    stashed.push(raw);
+    return `\0S${id}\0`;
+  };
+
+  let protectedText = safe.replace(/\$\$[\s\S]+?\$\$/g, stash);
+  protectedText = protectedText.replace(/`[^`\n]+`/g, stash);
+  protectedText = protectedText.replace(/\$[^$\n]+?\$/g, stash);
+
+  const cleaned = protectedText
+    .replace(/\\'/g, "'")
+    .replace(/(^|[^\\])\\[ \t]*(?=\r?\n|$)/gm, "$1");
+
+  return cleaned.replace(/\0S(\d+)\0/g, (_m, idxStr: string) => stashed[Number(idxStr)] ?? "");
+}
+
+/**
  * Defensively strips leaked internal node/chunk IDs (e.g. `(src_27e398b0_graph_theory)`,
- * `` `src_...` ``, or bare `src_27e398b0_foo_bar`) from explanation prose while preserving
- * normal spacing, punctuation, and math expressions.
+ * `` `src_...` ``, or bare `src_27e398b0_foo_bar`) and stray prose backslashes (`\'`, trailing
+ * `\` line-end breaks) from explanation prose while preserving normal spacing, punctuation,
+ * code spans, and math expressions.
  */
 export function sanitizeExplanationText(input: string): string {
   if (!input) return "";
-  return input
+  return stripStrayProseBackslashes(input)
     .replace(/\s*\((?:src|ext|node)_[a-zA-Z0-9_-]+\)/gi, "")
     .replace(/`(?:src|ext|node)_[a-zA-Z0-9_-]+`/gi, "")
     .replace(/\b(?:src|ext|node)_[a-f0-9]{4,}[_-][a-zA-Z0-9_-]+\b/gi, "")
@@ -37,36 +63,34 @@ function renderLatex(expr: string, displayMode: boolean): string {
   }
 }
 
-function formatInlineMarkdown(raw: string): string {
-  const escaped = escapeHtml(raw);
-  return escaped
-    .replace(
-      /`([^`\n]+)`/g,
-      '<code class="rounded bg-white/10 px-1 py-0.5 font-mono text-[0.9em]">$1</code>'
-    )
-    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-    .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
-}
-
 function renderInlineWithMath(segment: string): string {
-  const out: string[] = [];
-  const inlineRegex = /\$([^$\n]+?)\$/g;
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
+  // Strip NUL bytes so user text can never collide with internal placeholder sentinels.
+  const safe = segment.replaceAll("\0", "");
+  const tokens: string[] = [];
+  const stash = (html: string): string => {
+    const id = tokens.length;
+    tokens.push(html);
+    return `\0T${id}\0`;
+  };
 
-  while ((match = inlineRegex.exec(segment)) !== null) {
-    if (match.index > lastIndex) {
-      out.push(formatInlineMarkdown(segment.slice(lastIndex, match.index)));
-    }
-    out.push(renderLatex(match[1], false));
-    lastIndex = inlineRegex.lastIndex;
-  }
+  // Extract inline code and inline math BEFORE bold/italic parsing so spans like
+  // `**Classify $f(n)$**` or `*where $x > 0$*` never leave raw `**` or `*` markers.
+  let tokenized = safe.replace(
+    /`([^`\n]+)`/g,
+    (_m, code: string) =>
+      stash(
+        `<code class="rounded bg-white/10 px-1 py-0.5 font-mono text-[0.9em]">${escapeHtml(code)}</code>`
+      )
+  );
+  tokenized = tokenized.replace(/\$([^$\n]+?)\$/g, (_m, expr: string) =>
+    stash(renderLatex(expr, false))
+  );
 
-  if (lastIndex < segment.length) {
-    out.push(formatInlineMarkdown(segment.slice(lastIndex)));
-  }
+  const formatted = escapeHtml(tokenized)
+    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+    .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
 
-  return out.join("");
+  return formatted.replace(/\0T(\d+)\0/g, (_m, idxStr: string) => tokens[Number(idxStr)] ?? "");
 }
 
 function renderProseBlock(block: string): string {
@@ -155,6 +179,15 @@ function renderProseBlock(block: string): string {
   closeLists();
 
   return html.join("");
+}
+
+/**
+ * Safely renders inline Markdown (`$...$` math, `**bold**`, `*italic*`, inline code)
+ * without block `<p>` wrappers, suitable for compact UI elements such as prerequisite cards.
+ */
+export function renderInlineMathToHtml(input: string): string {
+  if (!input) return "";
+  return renderInlineWithMath(input);
 }
 
 /**

@@ -10,6 +10,7 @@ import {
   GEMINI_MODEL_CHAIN,
 } from "@/config/gemini";
 import type { MergeGraphInput } from "@/types/drive";
+import { buildExplanationPrompt } from "@/lib/prompts";
 import { sanitizeExplanationText } from "@/lib/math-render";
 import {
   MergePlanSchema,
@@ -313,7 +314,7 @@ async function generateContentWithFallback(params: {
   config: NonNullable<Parameters<GoogleGenAI["models"]["generateContent"]>[0]["config"]>;
   models?: readonly string[];
   context?: GeminiCallContext;
-}): Promise<string> {
+}): Promise<{ text: string; model: string }> {
   const models = params.models ?? GEMINI_MODEL_CHAIN;
   const stepLabel = params.context?.step ?? "unknown";
   const chunkLabel = params.context?.chunk ?? "n/a";
@@ -334,7 +335,7 @@ async function generateContentWithFallback(params: {
           contents: params.contents,
           config: params.config,
         });
-        return response.text ?? "";
+        return { text: response.text ?? "", model };
       } catch (err) {
         const parsed = parseGeminiSdkError(err, params.apiKey);
         lastParsed = parsed;
@@ -721,7 +722,7 @@ export async function transcribeHandwrittenPages(
     })),
   ];
 
-  const text = await generateContentWithFallback({
+  const { text } = await generateContentWithFallback({
     ai,
     apiKey,
     contents,
@@ -763,7 +764,7 @@ export async function extractConceptGraph(
     formattedChunks,
   ].join("\n");
 
-  const text = await generateContentWithFallback({
+  const { text } = await generateContentWithFallback({
     ai,
     apiKey,
     contents: prompt,
@@ -829,7 +830,7 @@ export async function generateMergePlan(
     JSON.stringify(summary, null, 2),
   ].join("\n");
 
-  const text = await generateContentWithFallback({
+  const { text } = await generateContentWithFallback({
     ai,
     apiKey,
     contents: prompt,
@@ -843,8 +844,8 @@ export async function generateMergePlan(
   return safeParseLLMJson(text, MergePlanSchema);
 }
 
-const LLMExplanationRawSchema = z.object({
-  explanation: z.string(),
+export const LLMExplanationRawSchema = z.object({
+  explanation: z.string().min(1),
   analogy: z.string(),
   knownPrereqsUsed: z.array(z.string()),
   missingPrereqsFlagged: z.array(
@@ -856,6 +857,8 @@ const LLMExplanationRawSchema = z.object({
   ),
 });
 
+export type LLMExplanationRaw = z.infer<typeof LLMExplanationRawSchema>;
+
 export interface LLMExplanationOutput {
   explanation: string;
   analogy: string;
@@ -863,95 +866,27 @@ export interface LLMExplanationOutput {
   missingPrereqsFlagged: Array<{ id: string; label: string; reason: string }>;
 }
 
-export async function generateConstrainedExplanation(params: {
-  targetNode: ConceptNode;
-  knownNodes: ConceptNode[];
-  missingNodes: ConceptNode[];
-  downstreamNodes?: ConceptNode[];
-  sourceChunks: DocumentChunk[];
-  externalReference?: ExternalReference | null;
-  apiKey: string;
-}): Promise<LLMExplanationOutput> {
-  const {
-    targetNode,
-    knownNodes,
-    missingNodes,
-    downstreamNodes = [],
-    sourceChunks,
-    externalReference,
-    apiKey,
-  } = params;
-  const ai = getClient(apiKey);
+/**
+ * Parses an explanation JSON reply (from Groq or Gemini) while preserving LaTeX backslashes
+ * even when commands collide with JSON control escapes (`\theta`, `\frac`, `\beta`, `\right`,
+ * `\neq`) and keeping normal `\n` line breaks intact. Invalid JSON or schema mismatches throw
+ * so they are never cached.
+ */
+export function parseExplanationJson(rawText: string): LLMExplanationRaw {
+  const cleaned = stripMarkdownFences(rawText);
+  const repaired = escapeInvalidJsonBackslashes(cleaned, true);
+  const parsed: unknown = JSON.parse(repaired);
+  return LLMExplanationRawSchema.parse(parsed);
+}
 
-  // Pass ONLY clean human-readable display titles & summaries — never raw internal node/chunk IDs
-  const knownList = knownNodes.map((n) => `- ${n.label}: ${n.shortSummary}`).join("\n");
-  const missingList = missingNodes.map((n) => `- ${n.label}: ${n.shortSummary}`).join("\n");
-  const downstreamList = downstreamNodes
-    .map((n) => `- ${n.label}: ${n.shortSummary}`)
-    .join("\n");
-  const chunkList = sourceChunks
-    .map(
-      (c) =>
-        `(${c.sectionTitle}${c.pageNumber !== undefined ? `, Page ${c.pageNumber}` : ""})\n${c.content}`
-    )
-    .join("\n\n---\n\n");
-
-  const hasSourceExcerpts = sourceChunks.length > 0;
-  const externalContext =
-    targetNode.origin === "external" && externalReference
-      ? `\nWIKIPEDIA REFERENCE (${externalReference.title}):\n${externalReference.summary}\n`
-      : "";
-
-  const notesInstruction = hasSourceExcerpts
-    ? "2. `### From Your Lecture Notes (PDF)` — Thoroughly cover every definition, step, rule, theorem, algorithm, and formula present in the referenced PDF pages below. Format all equations cleanly in KaTeX (`$$...$$` / `$...$`), explicitly define every variable and symbol, and cite page numbers `(p. X)`. If adjacent page context helps complete a definition or example, integrate it seamlessly."
-    : "2. `### From Your Lecture Notes (PDF)` — No exact PDF page excerpts were saved for this older graph. State that briefly in one line, then present the rigorous textbook-level definitions, rules, algorithms, and KaTeX formulas with every variable/symbol explicitly defined.";
-
-  const prompt = [
-    `You are a sharp university professor and senior TA teaching "${targetNode.label}" to an engineering/CS undergraduate.`,
-    "TONE: Crisp, clear, intellectually rigorous, and accessible. NEVER use childish, domestic, or patronizing everyday analogies (no 'building a shed in your backyard', 'mathematical brain', 'like baking a cake', etc.).",
-    "NAMING RULE: Refer to concepts strictly by their clean display titles. NEVER output internal IDs, hashes, slugs, or snake_case identifiers.",
-    "Format the `explanation` field in clean, thorough Markdown with KaTeX (`$...$` for inline math, `$$...$$` for display math — double-escape backslashes inside JSON strings, e.g. `\\\\frac{a}{b}`).",
-    "Include EXACTLY these four Markdown sections inside `explanation`:",
-    "1. `### Core Concept & Intuition` — Clear, rigorous explanation of what the concept is, what exact technical problem it solves, how it connects to the student's KNOWN PREREQUISITES (briefly bridging any unlearned MISSING PREREQUISITES inline so the explanation is self-contained), and where it feeds into downstream topics.",
-    notesInstruction,
-    "3. `### Worked Step-by-Step Example` — Walk through a concrete, non-trivial numerical or algorithmic trace step by step. Use the exact worked example from the PDF if present in the source excerpts; otherwise construct a realistic exam-style mini-problem with explicit numbers, tables/steps, and final verified calculations.",
-    "4. `### Key Distinctions & Exam Pitfalls` — 3 to 5 sharp technical takeaways, edge cases, subtle distinctions, and common mistakes tested on exams.",
-    "",
-    "STRICT JSON RULES:",
-    "- Never assume mastery of any concept listed in MISSING PREREQUISITES; flag key missing prerequisites in `missingPrereqsFlagged` with `{ label, reason }` using their exact clean display title.",
-    "- List any KNOWN PREREQUISITES you actually built on inside `knownPrereqsUsed` (by clean display title).",
-    "- In `analogy`, provide a crisp 1-to-2-sentence technical mental model / structural characterization (NOT a childish real-world analogy).",
-    "- Return ONLY strict JSON matching:",
-    '{ "explanation": string, "analogy": string, "knownPrereqsUsed": string[], "missingPrereqsFlagged": [{ "label": string, "reason": string }] }',
-    "",
-    `TARGET CONCEPT: ${targetNode.label} — ${targetNode.shortSummary}`,
-    `DIFFICULTY: ${targetNode.difficulty} | ORIGIN: ${targetNode.origin}`,
-    "",
-    `KNOWN PREREQUISITES (student understands):\n${knownList || "(None marked yet)"}`,
-    "",
-    `MISSING PREREQUISITES (bridge briefly inline; do not assume mastery):\n${missingList || "(None)"}`,
-    "",
-    `DOWNSTREAM CONCEPTS (what this enables next):\n${downstreamList || "(None listed)"}`,
-    externalContext,
-    `PDF SOURCE EXCERPTS (includes full referenced pages and adjacent context when available):\n${chunkList || "(No saved page excerpts for this node)"}`,
-  ].join("\n");
-
-  const text = await generateContentWithFallback({
-    ai,
-    apiKey,
-    contents: prompt,
-    models: GEMINI_EXPLAIN_MODEL_CHAIN,
-    context: { step: "explain", chunk: targetNode.label.slice(0, 60) },
-    config: {
-      responseMimeType: "application/json",
-      maxOutputTokens: GEMINI_EXPLAIN_MAX_OUTPUT_TOKENS,
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-    },
-  });
-
-  const raw = safeParseLLMJson(text, LLMExplanationRawSchema);
-
-  // Resolve flagged prerequisite labels back to real node IDs strictly on the server
+/**
+ * Sanitizes explanation fields and resolves flagged prerequisite labels back to real node IDs
+ * strictly on the server.
+ */
+export function resolveExplanationOutput(
+  raw: LLMExplanationRaw,
+  missingNodes: ConceptNode[]
+): LLMExplanationOutput {
   const missingByLabel = new Map<string, ConceptNode>();
   for (const n of missingNodes) {
     missingByLabel.set(n.label.trim().toLowerCase(), n);
@@ -975,5 +910,58 @@ export async function generateConstrainedExplanation(params: {
     analogy: sanitizeExplanationText(raw.analogy),
     knownPrereqsUsed: raw.knownPrereqsUsed.map((s) => sanitizeExplanationText(s)),
     missingPrereqsFlagged: resolvedFlags,
+  };
+}
+
+export async function generateConstrainedExplanation(params: {
+  targetNode: ConceptNode;
+  knownNodes: ConceptNode[];
+  missingNodes: ConceptNode[];
+  downstreamNodes?: ConceptNode[];
+  sourceChunks: DocumentChunk[];
+  externalReference?: ExternalReference | null;
+  sourceTrimmed?: boolean;
+  apiKey: string;
+}): Promise<LLMExplanationOutput & { model: string }> {
+  const {
+    targetNode,
+    knownNodes,
+    missingNodes,
+    downstreamNodes = [],
+    sourceChunks,
+    externalReference,
+    sourceTrimmed,
+    apiKey,
+  } = params;
+  const ai = getClient(apiKey);
+
+  const { systemPrompt, userPrompt } = buildExplanationPrompt({
+    targetNode,
+    knownNodes,
+    missingNodes,
+    downstreamNodes,
+    sourceChunks,
+    externalReference,
+    sourceTrimmed,
+  });
+
+  const { text, model } = await generateContentWithFallback({
+    ai,
+    apiKey,
+    contents: userPrompt,
+    models: GEMINI_EXPLAIN_MODEL_CHAIN,
+    context: { step: "explain", chunk: targetNode.label.slice(0, 60) },
+    config: {
+      systemInstruction: systemPrompt,
+      responseMimeType: "application/json",
+      maxOutputTokens: GEMINI_EXPLAIN_MAX_OUTPUT_TOKENS,
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+    },
+  });
+
+  const raw = parseExplanationJson(text);
+  return {
+    ...resolveExplanationOutput(raw, missingNodes),
+    model,
   };
 }

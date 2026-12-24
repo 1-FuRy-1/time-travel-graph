@@ -8,7 +8,7 @@ const MERGE_CACHE_KEY = "cache-merge";
 const EXPLAIN_CACHE_KEY = "cache-explain";
 
 export const MERGE_CACHE_VERSION = 2;
-export const EXPLAIN_CACHE_VERSION = 2;
+export const EXPLAIN_CACHE_VERSION = 3;
 
 export interface CachedExtractionEntry {
   graph: ConceptGraph;
@@ -61,7 +61,19 @@ export function computeMergeCacheKey(payload: unknown): string {
   return sha256Hex(`merge:v${MERGE_CACHE_VERSION}\n${canonicalJson(payload)}`);
 }
 
-export function computeExplainCacheKey(payload: unknown): string {
+export interface ExplainCacheKeyPayload {
+  provider: "groq" | "gemini";
+  model: string;
+  promptVersion: string;
+  targetNode: unknown;
+  knownNodes: unknown[];
+  missingNodes: unknown[];
+  downstreamNodes: unknown[];
+  sourceChunks: unknown[];
+  externalReference: unknown;
+}
+
+export function computeExplainCacheKey(payload: ExplainCacheKeyPayload): string {
   return sha256Hex(`explain:v${EXPLAIN_CACHE_VERSION}\n${canonicalJson(payload)}`);
 }
 

@@ -55,6 +55,7 @@ function AtlasByIdInner() {
     indexFileId,
     driveIndex,
     geminiApiKey,
+    groqApiKey,
     syncStatus,
     reconnectDrive,
     openKeyModal,
@@ -273,7 +274,7 @@ function AtlasByIdInner() {
     ): Promise<ExplainResponse | null> => {
       const currentEntry = entryRef.current;
       if (!graphFile || !explanationsFile || !currentEntry) return null;
-      if (!geminiApiKey) {
+      if (!groqApiKey && !geminiApiKey) {
         openKeyModal();
         return null;
       }
@@ -302,14 +303,16 @@ function AtlasByIdInner() {
       const knownIdSet = new Set(understoodIds);
       const ancestorIds = getAncestorIds(graphFile.graph, targetNode.id);
       const relevantKnownIds = ancestorIds.filter((aid) => knownIdSet.has(aid)).sort();
-      const cacheKey = `${targetNode.id}::${relevantKnownIds.join(",")}`;
+      const missingIds = ancestorIds.filter((aid) => !knownIdSet.has(aid)).sort();
+      const cacheKey = `${targetNode.id}::k:${relevantKnownIds.join(",")}::m:${missingIds.join(",")}`;
+
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (groqApiKey) headers["x-user-groq-key"] = groqApiKey;
+      if (geminiApiKey) headers["x-user-api-key"] = geminiApiKey;
 
       const res = await fetch("/api/explain", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-user-api-key": geminiApiKey,
-        },
+        headers,
         body: JSON.stringify({
           targetNode,
           topology: {
@@ -375,6 +378,7 @@ function AtlasByIdInner() {
     [
       explanationsFile,
       geminiApiKey,
+      groqApiKey,
       graphFile,
       markSyncedNow,
       openKeyModal,
@@ -552,6 +556,7 @@ function AtlasByIdInner() {
         isTokenExpired={authStatus === "expired"}
         onReconnectDrive={() => void reconnectDrive()}
         hasGeminiKey={Boolean(geminiApiKey)}
+        hasGroqKey={Boolean(groqApiKey)}
         onOpenKeyModal={openKeyModal}
         onRequestExplain={handleRequestExplain}
       />

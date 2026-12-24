@@ -6,6 +6,8 @@ import { AtlasListView } from "@/components/atlas/AtlasListView";
 import { StaircaseCanvas } from "@/components/atlas/StaircaseCanvas";
 import { ReadingPanel } from "@/components/panel/ReadingPanel";
 import { TopBar } from "@/components/panel/TopBar";
+import { getAncestorIds } from "@/lib/graph";
+import { EXPLANATION_PROMPT_VERSION } from "@/lib/prompts";
 import { computeStaircaseLayout } from "@/lib/staircase-layout";
 import { ATLAS_PALETTE } from "@/styles/atlas-tokens";
 import type { ConceptEdge, DocumentChunk, ExplainResponse, StoredDocument } from "@/types/graph";
@@ -21,6 +23,7 @@ interface AtlasViewerProps {
   isTokenExpired?: boolean;
   onReconnectDrive?: () => void;
   hasGeminiKey?: boolean;
+  hasGroqKey?: boolean;
   onOpenKeyModal?: () => void;
   onRequestExplain?: (nodeId: string, options?: { bypassCache?: boolean }) => Promise<ExplainResponse | null>;
 }
@@ -73,6 +76,7 @@ export function AtlasViewer({
   isTokenExpired = false,
   onReconnectDrive,
   hasGeminiKey = false,
+  hasGroqKey = false,
   onOpenKeyModal,
   onRequestExplain,
 }: AtlasViewerProps) {
@@ -121,13 +125,20 @@ export function AtlasViewer({
     [doc.graph.nodes, selectedNodeId]
   );
 
+  const canExplain = Boolean(hasGroqKey || hasGeminiKey);
+
   const activeExplanation: ExplainResponse | null = useMemo(() => {
     if (!selectedNodeId) return null;
-    const matches = Object.values(doc.explanationCache).filter(
-      (resp) => resp.targetNodeId === selectedNodeId
-    );
-    return matches[matches.length - 1] ?? null;
-  }, [doc.explanationCache, selectedNodeId]);
+    const knownIdSet = understoodSet;
+    const ancestorIds = getAncestorIds(doc.graph, selectedNodeId);
+    const relevantKnownIds = ancestorIds.filter((aid) => knownIdSet.has(aid)).sort();
+    const missingIds = ancestorIds.filter((aid) => !knownIdSet.has(aid)).sort();
+    const exactKey = `${selectedNodeId}::k:${relevantKnownIds.join(",")}::m:${missingIds.join(",")}`;
+    const legacyKey = `${selectedNodeId}::${relevantKnownIds.join(",")}`;
+    const candidate = doc.explanationCache[exactKey] ?? doc.explanationCache[legacyKey] ?? null;
+    // Do not reuse explanations saved under older prompt versions (e.g. explain-v1).
+    return candidate?.promptVersion === EXPLANATION_PROMPT_VERSION ? candidate : null;
+  }, [doc.explanationCache, doc.graph, selectedNodeId, understoodSet]);
 
   const activePath = useMemo(
     () => getActivePrerequisitePath(doc, selectedNodeId, understoodSet),
@@ -147,7 +158,7 @@ export function AtlasViewer({
 
   const handleExplainClick = async (bypassCache = false) => {
     if (!selectedNodeId || !onRequestExplain) return;
-    if (!hasGeminiKey) {
+    if (!canExplain) {
       onOpenKeyModal?.();
       return;
     }
@@ -238,6 +249,7 @@ export function AtlasViewer({
             onToggleUnderstood={onToggleUnderstood}
             onSelectNode={handleSelectFromSearchOrList}
             hasGeminiKey={hasGeminiKey}
+            hasGroqKey={hasGroqKey}
             explaining={explaining}
             explainStatus={explainStatus}
             explainError={explainError}

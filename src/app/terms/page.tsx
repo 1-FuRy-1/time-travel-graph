@@ -114,8 +114,10 @@ export default function TermsPage() {
             </p>
             <p>
               Cache entries are keyed by server-computed SHA-256 hashes and are reused only when a
-              request has identical content (for merge and explain, version-2 hashes cover the
-              inputs that affect the result). The shared cache does{" "}
+              request has identical content (for merge, version-2 hashes cover the inputs that
+              affect the result; for explanations, version-3 hashes cover the provider, model,
+              prompt version, prerequisites, source excerpts, and Wikipedia summary). The shared
+              cache does{" "}
               <strong style={{ color: SAGE_PALETTE.ink }}>not</strong> store your Google OAuth
               token, your Gemini or Groq API keys, your Google account ID/email, or your Drive
               folder/file IDs.
@@ -151,15 +153,22 @@ export default function TermsPage() {
                 summaries, origins, and graph structure (without raw chunk text).
               </li>
               <li>
-                <strong style={{ color: SAGE_PALETTE.ink }}>Gemini explanations:</strong> target
-                concept details, prerequisite and downstream concept titles/summaries, relevant PDF
-                page excerpts, and (for external concepts) a fetched Wikipedia summary.
+                <strong style={{ color: SAGE_PALETTE.ink }}>Groq explanations (primary):</strong>{" "}
+                target concept details, known/missing prerequisite and downstream concept
+                titles/summaries, trimmed PDF source excerpts sized to fit Groq&apos;s free-tier
+                per-minute token limit, and (for external concepts) a fetched Wikipedia summary.
               </li>
               <li>
-                <strong style={{ color: SAGE_PALETTE.ink }}>Groq key verification only:</strong> a
+                <strong style={{ color: SAGE_PALETTE.ink }}>Gemini explanations (fallback):</strong>{" "}
+                if Groq is rate-limited, unavailable, times out, returns an unusable response, or
+                no Groq key is supplied, the server automatically sends the explanation request to
+                Gemini instead (with the same concept details, prerequisites, relevant PDF page
+                excerpts, and optional Wikipedia summary).
+              </li>
+              <li>
+                <strong style={{ color: SAGE_PALETTE.ink }}>Groq key verification:</strong> a
                 zero-token <code className="text-[13px]">GET /openai/v1/models</code> request with
                 your key in the <code className="text-[13px]">Authorization: Bearer</code> header.
-                Star Atlas does not currently send PDF text or explanations to Groq.
               </li>
             </ul>
             <p>
@@ -246,9 +255,13 @@ export default function TermsPage() {
               5. Groq API data use, privacy, and age requirement
             </h2>
             <p>
-              Right now Star Atlas calls Groq only to verify your key (
+              Star Atlas calls Groq to verify your key (
               <code className="text-[13px]">GET /openai/v1/models</code>, which uses zero model
-              tokens and sends no notes or explanations). Under Groq&apos;s legal documentation:
+              tokens) and to generate study explanations using your concept details, prerequisite
+              status, trimmed PDF source excerpts, and optional Wikipedia summary. When Groq is
+              rate-limited, unavailable, times out, returns an unusable response, or no Groq key is
+              supplied, explanations automatically fall back to Gemini (see Section 4). Under
+              Groq&apos;s legal documentation:
             </p>
             <ul className="list-disc space-y-1.5 pl-5">
               <li>

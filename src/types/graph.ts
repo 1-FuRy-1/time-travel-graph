@@ -72,6 +72,10 @@ export const ExplainResponseSchema = z.object({
   sourceChunks: z.array(DocumentChunkSchema),
   externalReference: ExternalReferenceSchema.nullable().optional(),
   cached: z.boolean().optional(),
+  provider: z.enum(["groq", "gemini"]).optional(),
+  model: z.string().optional(),
+  promptVersion: z.string().optional(),
+  sourceTrimmed: z.boolean().optional(),
 });
 export type ExplainResponse = z.infer<typeof ExplainResponseSchema>;
 
