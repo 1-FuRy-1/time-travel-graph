@@ -53,7 +53,7 @@ export function FolderRoll({
 }: FolderRollProps) {
   const totalItems = items.length;
   const [activeIndex, setActiveIndex] = useState(0);
-  const [isCompact, setIsCompact] = useState(false);
+  const [, setIsCompact] = useState(false);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -90,12 +90,14 @@ export function FolderRoll({
       const reduced = reducedMotionRef.current;
       const compact = isCompactRef.current;
 
-      const cardW = Math.round(Math.min(stageW * 0.9, 390));
-      const cardH = compact ? 74 : 92;
+      const cardW = compact
+        ? Math.round(Math.min(stageW * 0.9, 390))
+        : Math.round(Math.min(stageW * 0.92, 500));
+      const cardH = compact ? 74 : 114;
       const baseLeft = Math.round((stageW - cardW) * 0.5);
       const baseTop = Math.round((stageH - cardH) * 0.5);
-      const neighbourScale = compact ? 0.86 : 0.88;
-      const minGap = compact ? 10 : 14;
+      const neighbourScale = compact ? 0.86 : 0.85;
+      const minGap = compact ? 10 : 16;
       const slotOffsetY = Math.round(cardH * 0.5 + cardH * neighbourScale * 0.5 + minGap);
       const maxVisibleOffset = compact ? 1.45 : 2.35;
 
@@ -129,7 +131,10 @@ export function FolderRoll({
           ? absOffset < 0.35
             ? 1
             : neighbourScale
-          : Math.max(neighbourScale * 0.92, 1 - Math.min(absOffset, 1.8) * (1 - neighbourScale) * 0.65);
+          : Math.max(
+              neighbourScale * 0.92,
+              1 - Math.min(absOffset, 1.8) * (1 - neighbourScale) * 0.65
+            );
         const ty = offset * slotOffsetY;
 
         el.style.width = `${cardW}px`;
@@ -321,9 +326,9 @@ export function FolderRoll({
       onTouchEnd={handleTouchEnd}
       className="font-sage relative flex h-full w-full flex-col items-center justify-center overflow-hidden px-4 outline-none focus-visible:ring-1 focus-visible:ring-[#141812]/30 sm:px-6"
     >
-      <div className="mb-1 flex w-full max-w-[390px] items-center justify-between pt-2">
+      <div className="mb-1 flex w-[90%] max-w-[390px] items-center justify-between pt-2 md:w-[92%] md:max-w-[500px]">
         <span
-          className="text-[11px] font-semibold tracking-[0.1em] uppercase"
+          className="text-[11px] font-semibold tracking-[0.1em] uppercase md:text-[20px] md:tracking-[0.06em]"
           style={{ color: SAGE_PALETTE.inkMuted }}
         >
           Folders
@@ -354,7 +359,7 @@ export function FolderRoll({
         )}
       </div>
 
-      <div ref={stageRef} className="relative min-h-[190px] w-full flex-1 md:max-h-[540px]">
+      <div ref={stageRef} className="relative min-h-[190px] w-full flex-1 md:max-h-[600px]">
         {items.map((item, idx) => {
           const isSelected = selectionMatchesKey(selection, item.key);
           const isFocused = idx === activeIndex;
@@ -379,7 +384,7 @@ export function FolderRoll({
               role="option"
               aria-selected={isSelected}
               onClick={() => activateItem(item, idx)}
-              className="absolute flex cursor-pointer items-center justify-between gap-3 rounded-xl border px-4 py-3 text-left transition-colors"
+              className="absolute flex cursor-pointer items-center justify-between gap-3 rounded-xl border px-4 py-3 text-left transition-colors md:px-6 md:py-4"
               style={{
                 background: bg,
                 borderColor: isSelected
@@ -393,9 +398,9 @@ export function FolderRoll({
                 color: SAGE_PALETTE.ink,
               }}
             >
-              <div className="flex min-w-0 items-center gap-3">
+              <div className="flex min-w-0 items-center gap-3 md:gap-4">
                 <span
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border md:h-11 md:w-11"
                   style={{
                     backgroundColor: isCreate
                       ? SAGE_PALETTE.lime
@@ -407,14 +412,14 @@ export function FolderRoll({
                   }}
                 >
                   {isCreate ? (
-                    <FolderPlus className="h-4 w-4" />
+                    <FolderPlus className="h-4 w-4 md:h-5 md:w-5" />
                   ) : (
-                    <Folder className="h-4 w-4" />
+                    <Folder className="h-4 w-4 md:h-5 md:w-5" />
                   )}
                 </span>
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
-                    <span className="truncate text-sm font-semibold tracking-tight sm:text-[15px]">
+                    <span className="truncate text-sm font-semibold tracking-tight sm:text-[15px] md:text-[17px]">
                       {item.kind === "folder" ? item.folder.name : item.label}
                     </span>
                     {isSelected && (
@@ -426,7 +431,7 @@ export function FolderRoll({
                     )}
                   </div>
                   <div
-                    className="mt-0.5 text-[11px] tabular-nums"
+                    className="mt-0.5 text-[11px] tabular-nums md:text-[13px]"
                     style={{ color: SAGE_PALETTE.inkMuted }}
                   >
                     {item.kind === "create"
