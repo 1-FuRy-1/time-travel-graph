@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
 import { GoogleGenAI, ThinkingLevel, Type, type Schema } from "@google/genai";
 import { z } from "zod";
 import {
   GEMINI_EXPLAIN_MAX_OUTPUT_TOKENS,
   GEMINI_EXPLAIN_MODEL_CHAIN,
+  GEMINI_MAX_REQUESTS_PER_MIN,
   GEMINI_MAX_RETRIES_PER_MODEL,
   GEMINI_MODEL,
   GEMINI_MODEL_CHAIN,
@@ -196,11 +198,107 @@ function toFriendlyErrorMessage(parsed: ParsedGeminiError): string {
   return "Something went wrong. Resume to continue.";
 }
 
+const PACER_WINDOW_MS = 60_000;
+const PACER_DEFAULT_MIN_INTERVAL_MS = Math.ceil(PACER_WINDOW_MS / GEMINI_MAX_REQUESTS_PER_MIN) + 100; // 4100ms (~14.6 req/min ceiling)
+
+interface GeminiPacerConfig {
+  maxPerMinute: number;
+  minIntervalMs: number;
+  nowFn: () => number;
+  sleepFn: (ms: number) => Promise<void>;
+}
+
+const DEFAULT_PACER_CONFIG: GeminiPacerConfig = {
+  maxPerMinute: GEMINI_MAX_REQUESTS_PER_MIN,
+  minIntervalMs: PACER_DEFAULT_MIN_INTERVAL_MS,
+  nowFn: () => Date.now(),
+  sleepFn: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+};
+
+let pacerConfig: GeminiPacerConfig = DEFAULT_PACER_CONFIG;
+const pacerTimestamps = new Map<string, number[]>();
+const pacerChains = new Map<string, Promise<void>>();
+
+/** Test hook for virtual-clock verification of the 15 RPM pacer. */
+export function setGeminiPacerForTests(overrides: Partial<GeminiPacerConfig> | null): void {
+  pacerConfig = overrides ? { ...DEFAULT_PACER_CONFIG, ...overrides } : DEFAULT_PACER_CONFIG;
+}
+
+/** Test hook to clear in-memory pacer state between test cases. */
+export function resetGeminiPacerForTests(): void {
+  pacerTimestamps.clear();
+  pacerChains.clear();
+}
+
+function hashKeyForPacer(apiKey: string): string {
+  return createHash("sha256").update(apiKey).digest("hex");
+}
+
+function pruneIdlePacerEntries(cutoff: number): void {
+  if (pacerTimestamps.size <= 200) return;
+  for (const [keyHash, list] of pacerTimestamps.entries()) {
+    const recent = list.filter((ts) => ts > cutoff);
+    if (recent.length === 0) {
+      pacerTimestamps.delete(keyHash);
+      pacerChains.delete(keyHash);
+    } else {
+      pacerTimestamps.set(keyHash, recent);
+    }
+  }
+}
+
+/**
+ * Serialized per-key pacer guaranteeing every Gemini generateContent attempt
+ * (including retries and model fallbacks) stays within GEMINI_MAX_REQUESTS_PER_MIN (15/min).
+ * Keyed strictly by SHA-256 hash in memory — never stores or logs raw keys or hashes.
+ */
+async function acquireGeminiRequestSlot(apiKey: string): Promise<void> {
+  const keyHash = hashKeyForPacer(apiKey);
+  const prev = pacerChains.get(keyHash) ?? Promise.resolve();
+
+  let release!: () => void;
+  const next = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  pacerChains.set(keyHash, prev.then(() => next));
+
+  await prev;
+  try {
+    const { maxPerMinute, minIntervalMs, nowFn, sleepFn } = pacerConfig;
+
+    while (true) {
+      const now = nowFn();
+      const cutoff = now - PACER_WINDOW_MS;
+      const recent = (pacerTimestamps.get(keyHash) ?? []).filter((ts) => ts > cutoff);
+
+      let waitMs = 0;
+      if (recent.length >= maxPerMinute) {
+        waitMs = Math.max(waitMs, recent[0] + PACER_WINDOW_MS - now);
+      }
+      if (recent.length > 0 && minIntervalMs > 0) {
+        const last = recent[recent.length - 1];
+        waitMs = Math.max(waitMs, last + minIntervalMs - now);
+      }
+
+      if (waitMs <= 0) {
+        recent.push(now);
+        pacerTimestamps.set(keyHash, recent);
+        pruneIdlePacerEntries(cutoff);
+        return;
+      }
+
+      await sleepFn(waitMs);
+    }
+  } finally {
+    release();
+  }
+}
+
 async function sleepWithJitter(attempt: number): Promise<void> {
   // Exponential backoff with random jitter: ~1.0-1.4s (attempt 1), ~2.5-3.1s (attempt 2)
   const baseMs = attempt === 1 ? 1000 : 2500;
   const jitterMs = Math.floor(Math.random() * (attempt === 1 ? 400 : 600));
-  await new Promise((resolve) => setTimeout(resolve, baseMs + jitterMs));
+  await pacerConfig.sleepFn(baseMs + jitterMs);
 }
 
 export interface GeminiCallContext {
@@ -230,6 +328,7 @@ async function generateContentWithFallback(params: {
 
     for (let attempt = 1; attempt <= GEMINI_MAX_RETRIES_PER_MODEL; attempt++) {
       try {
+        await acquireGeminiRequestSlot(params.apiKey);
         const response = await params.ai.models.generateContent({
           model,
           contents: params.contents,

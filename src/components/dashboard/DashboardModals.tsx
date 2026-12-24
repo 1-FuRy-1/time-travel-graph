@@ -8,6 +8,7 @@ import { UPLOAD_LIMITS } from "@/config/limits";
 import { downloadJsonFile, findPdfInFolderByName, uploadPdfToDrive } from "@/lib/drive/client";
 import { useDrive } from "@/lib/drive/context";
 import { createGraphBundleInDrive, saveAttachedSliceBundle } from "@/lib/drive/sync";
+import { mergeGraphsInWaves, type CachedMergeWave } from "@/lib/merge-waves";
 import {
   inspectPdfFile,
   sliceAndExtractPdfPages,
@@ -33,6 +34,7 @@ interface LimitsShape {
   MAX_OCR_IMAGE_KB: number;
   OCR_AUTO_DETECT_MIN_CHARS: number;
   OCR_AUTO_DETECT_MIN_WORDS: number;
+  MAX_MERGE_DOCS: number;
 }
 
 interface PdfModalProps {
@@ -55,6 +57,7 @@ interface ResumeState {
   runKey: string;
   extractedPages: Map<number, SlicedPdfPage>;
   completedChunks: Map<string, CompletedChunk>;
+  completedMergeWaves: Map<string, CachedMergeWave>;
 }
 
 function makeShortId(prefix?: string): string {
@@ -155,6 +158,7 @@ export function PdfIngestModal({ mode, targetEntry, onClose, onSuccess }: PdfMod
     MAX_OCR_IMAGE_KB: UPLOAD_LIMITS.MAX_OCR_IMAGE_KB,
     OCR_AUTO_DETECT_MIN_CHARS: UPLOAD_LIMITS.OCR_AUTO_DETECT_MIN_CHARS,
     OCR_AUTO_DETECT_MIN_WORDS: UPLOAD_LIMITS.OCR_AUTO_DETECT_MIN_WORDS,
+    MAX_MERGE_DOCS: UPLOAD_LIMITS.MAX_MERGE_DOCS,
   });
 
   const [file, setFile] = useState<File | null>(null);
@@ -242,6 +246,7 @@ export function PdfIngestModal({ mode, targetEntry, onClose, onSuccess }: PdfMod
         runKey,
         extractedPages: new Map<number, SlicedPdfPage>(),
         completedChunks: new Map<string, CompletedChunk>(),
+        completedMergeWaves: new Map<string, CachedMergeWave>(),
       };
     }
     const resumeState = resumeRef.current;
@@ -295,6 +300,12 @@ export function PdfIngestModal({ mode, targetEntry, onClose, onSuccess }: PdfMod
           continue;
         }
 
+        // Skip blank / sub-50-char chunks (e.g. blank trailing page in a 200-page scan)
+        const combinedTextLen = chunk.pages.map((p) => p.text).join("\n").trim().length;
+        if (combinedTextLen < 50) {
+          continue;
+        }
+
         const sourceId = makeShortId("src");
         const chunkLabel =
           pageChunks.length > 1
@@ -334,41 +345,33 @@ export function PdfIngestModal({ mode, targetEntry, onClose, onSuccess }: PdfMod
         setHasResumableState(true);
       }
 
-      // 4. Combine/Merge extracted chunks (nodes+edges only on /api/merge)
+      if (orderedCompleted.length === 0) {
+        throw new Error("No extractable text (at least 50 characters) was found in the selected pages.");
+      }
+
+      // 4. Combine/Merge extracted chunks in bounded waves (nodes+edges only on /api/merge)
       let finalGraph: ConceptGraph;
       let finalChunks: DocumentChunk[] = orderedCompleted.flatMap((c) => c.chunks);
       let nodeIdRedirects: Record<string, string> = {};
 
-      if (mode === "new") {
-        if (orderedCompleted.length === 1) {
-          finalGraph = orderedCompleted[0].graph;
-        } else {
-          setProgressText(`Merging ${orderedCompleted.length} chunks into one graph...`);
-          setProgressPct(82);
-          const merged = await postJsonWithRetry<MergeResponse>({
-            url: "/api/merge",
-            apiKey: geminiApiKey,
-            label: "Chunk merge",
-            onStatus: (msg) => setProgressText(msg),
-            body: {
-              mode: "combine",
-              graphs: orderedCompleted.map((c, idx) => ({
-                id: c.sourceId,
-                sourceId: c.sourceId,
-                title: `${effectiveTitle} (Part ${idx + 1}: p.${c.startPage}–${c.endPage})`,
-                pageRange: {
-                  startPage: c.startPage,
-                  endPage: c.endPage,
-                  totalDocumentPages: totalPages || endPage,
-                },
-                nodes: c.graph.nodes,
-                edges: c.graph.edges,
-              })),
-            },
-          });
-          finalGraph = merged.mergedGraph;
-        }
-      } else {
+      const sliceGraphs = orderedCompleted.map((c, idx) => ({
+        id: c.sourceId,
+        sourceId: c.sourceId,
+        title:
+          mode === "new"
+            ? `${effectiveTitle} (Part ${idx + 1}: p.${c.startPage}–${c.endPage})`
+            : `${file.name} (p.${c.startPage}–${c.endPage})`,
+        pageRange: {
+          startPage: c.startPage,
+          endPage: c.endPage,
+          totalDocumentPages: totalPages || endPage,
+        },
+        nodes: c.graph.nodes,
+        edges: c.graph.edges,
+      }));
+
+      let baseGraph: { id: string; title: string; nodes: ConceptGraph["nodes"]; edges: ConceptGraph["edges"] } | undefined;
+      if (mode === "attach") {
         if (!targetEntry) {
           throw new Error("Missing target graph to attach PDF to.");
         }
@@ -377,41 +380,41 @@ export function PdfIngestModal({ mode, targetEntry, onClose, onSuccess }: PdfMod
         const existingGraphFile = await runWithDriveErrorHandling(() =>
           downloadJsonFile(targetEntry.graphFileId, DriveGraphFileSchema)
         );
-
-        setProgressText("Merging new pages into existing graph...");
-        setProgressPct(84);
-        const merged = await postJsonWithRetry<MergeResponse>({
-          url: "/api/merge",
-          apiKey: geminiApiKey,
-          label: "Attach merge",
-          onStatus: (msg) => setProgressText(msg),
-          body: {
-            mode: "attach",
-            graphs: [
-              {
-                id: existingGraphFile.id,
-                title: existingGraphFile.title,
-                nodes: existingGraphFile.graph.nodes,
-                edges: existingGraphFile.graph.edges,
-              },
-              ...orderedCompleted.map((c) => ({
-                id: c.sourceId,
-                sourceId: c.sourceId,
-                title: `${file.name} (p.${c.startPage}–${c.endPage})`,
-                pageRange: {
-                  startPage: c.startPage,
-                  endPage: c.endPage,
-                  totalDocumentPages: totalPages || endPage,
-                },
-                nodes: c.graph.nodes,
-                edges: c.graph.edges,
-              })),
-            ],
-          },
-        });
-        finalGraph = merged.mergedGraph;
-        nodeIdRedirects = merged.nodeIdRedirects;
+        baseGraph = {
+          id: existingGraphFile.id,
+          title: existingGraphFile.title,
+          nodes: existingGraphFile.graph.nodes,
+          edges: existingGraphFile.graph.edges,
+        };
       }
+
+      const mergeResult = await mergeGraphsInWaves({
+        mode: mode === "new" ? "combine" : "attach",
+        baseGraph,
+        sliceGraphs,
+        waveSize: limits.MAX_MERGE_DOCS,
+        completedWaves: resumeState.completedMergeWaves,
+        onWaveStart: (waveIdx, totalWaves, count) => {
+          setProgressText(
+            totalWaves > 1
+              ? `Merging wave ${waveIdx}/${totalWaves} (${count} graphs)...`
+              : mode === "attach"
+                ? "Merging new pages into existing graph..."
+                : `Merging ${count} chunks into one graph...`
+          );
+          setProgressPct(82 + Math.round(((waveIdx - 1) / totalWaves) * 5));
+        },
+        postMerge: (body, label) =>
+          postJsonWithRetry<MergeResponse>({
+            url: "/api/merge",
+            apiKey: geminiApiKey,
+            label,
+            onStatus: (msg) => setProgressText(msg),
+            body,
+          }),
+      });
+      finalGraph = mergeResult.graph;
+      nodeIdRedirects = mergeResult.nodeIdRedirects;
 
       // 5. Upload source PDF strictly inside folderId ONLY after extraction & merge succeed (reuses existing file name)
       const primarySourceId = orderedCompleted[0].sourceId;
@@ -638,7 +641,7 @@ export function PdfIngestModal({ mode, targetEntry, onClose, onSuccess }: PdfMod
                   Page Range
                 </span>
                 <span style={{ color: SAGE_PALETTE.inkMuted }}>
-                  12–14 pages at a time works best
+                  Up to 200 pages. Large scans can take 10 minutes or more.
                 </span>
               </div>
 
