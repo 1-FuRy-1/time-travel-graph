@@ -10,6 +10,7 @@ import { getAncestorIds } from "@/lib/graph";
 import { EXPLANATION_PROMPT_VERSION } from "@/lib/prompts";
 import { computeStaircaseLayout } from "@/lib/staircase-layout";
 import { ATLAS_PALETTE } from "@/styles/atlas-tokens";
+import type { ChatMessage } from "@/types/drive";
 import type { ConceptEdge, DocumentChunk, ExplainResponse, StoredDocument } from "@/types/graph";
 
 interface AtlasViewerProps {
@@ -26,6 +27,14 @@ interface AtlasViewerProps {
   hasGroqKey?: boolean;
   onOpenKeyModal?: () => void;
   onRequestExplain?: (nodeId: string, options?: { bypassCache?: boolean }) => Promise<ExplainResponse | null>;
+  chatMessagesByConcept?: Record<string, ChatMessage[]>;
+  chatPendingByConcept?: Record<string, boolean>;
+  chatErrorByConcept?: Record<string, string | null>;
+  chatSaveFailedByConcept?: Record<string, boolean>;
+  chatSavingByConcept?: Record<string, boolean>;
+  chatsCorrupt?: boolean;
+  onSendChatMessage?: (conceptId: string, question: string) => Promise<boolean>;
+  onRetryChatSave?: (conceptId: string) => void;
 }
 
 function getActivePrerequisitePath(
@@ -79,6 +88,14 @@ export function AtlasViewer({
   hasGroqKey = false,
   onOpenKeyModal,
   onRequestExplain,
+  chatMessagesByConcept = {},
+  chatPendingByConcept = {},
+  chatErrorByConcept = {},
+  chatSaveFailedByConcept = {},
+  chatSavingByConcept = {},
+  chatsCorrupt = false,
+  onSendChatMessage,
+  onRetryChatSave,
 }: AtlasViewerProps) {
   const [viewMode, setViewMode] = useState<"staircase" | "list">("staircase");
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(() => {
@@ -259,6 +276,14 @@ export function AtlasViewer({
                 : undefined
             }
             onOpenKeyModal={onOpenKeyModal}
+            chatMessages={selectedNodeId ? (chatMessagesByConcept[selectedNodeId] ?? []) : []}
+            chatPending={selectedNodeId ? Boolean(chatPendingByConcept[selectedNodeId]) : false}
+            chatError={selectedNodeId ? (chatErrorByConcept[selectedNodeId] ?? null) : null}
+            chatSaveFailed={selectedNodeId ? Boolean(chatSaveFailedByConcept[selectedNodeId]) : false}
+            chatSaving={selectedNodeId ? Boolean(chatSavingByConcept[selectedNodeId]) : false}
+            chatsCorrupt={chatsCorrupt}
+            onSendChatMessage={onSendChatMessage}
+            onRetryChatSave={onRetryChatSave}
           />
         </section>
       </main>

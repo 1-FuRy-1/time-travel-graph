@@ -1,5 +1,7 @@
 import type {
+  ChatMessage,
   ConceptProgressEntry,
+  DriveChatsFile,
   DriveExplanationsFile,
   DriveIndex,
   DriveProgressFile,
@@ -236,5 +238,101 @@ export function remapExplanationsWithRedirects(
     graphId: explanations.graphId,
     updatedAt: nowIso,
     entries: remappedEntries,
+  };
+}
+
+function mergeChatMessageLists(
+  remoteList: ChatMessage[] = [],
+  localList: ChatMessage[] = []
+): ChatMessage[] {
+  const byId = new Map<string, ChatMessage>();
+  for (const msg of remoteList) {
+    byId.set(msg.id, msg);
+  }
+  for (const msg of localList) {
+    if (!byId.has(msg.id)) {
+      byId.set(msg.id, msg);
+    }
+  }
+  return Array.from(byId.values()).sort((a, b) => {
+    const cmp = compareIsoTimestamps(a.createdAt, b.createdAt);
+    if (cmp !== 0) return cmp;
+    if (a.role !== b.role) return a.role === "user" ? -1 : 1;
+    return a.id.localeCompare(b.id);
+  });
+}
+
+/**
+ * Union-merges remote and local chats_<id>.json files per concept by message ID.
+ * Never deletes earlier messages from either side so partial/failed saves or concurrent
+ * tabs never erase chat history.
+ */
+export function mergeChatsFiles(
+  remote: DriveChatsFile | null,
+  local: DriveChatsFile
+): DriveChatsFile {
+  if (!remote) {
+    return local;
+  }
+
+  const conceptIds = new Set<string>([
+    ...Object.keys(remote.concepts),
+    ...Object.keys(local.concepts),
+  ]);
+  const mergedConcepts: Record<string, ChatMessage[]> = {};
+  for (const conceptId of conceptIds) {
+    const list = mergeChatMessageLists(remote.concepts[conceptId], local.concepts[conceptId]);
+    if (list.length > 0) {
+      mergedConcepts[conceptId] = list;
+    }
+  }
+
+  const updatedAt =
+    compareIsoTimestamps(remote.updatedAt, local.updatedAt) >= 0
+      ? remote.updatedAt
+      : local.updatedAt;
+
+  return {
+    schemaVersion: 1,
+    graphId: local.graphId,
+    updatedAt,
+    concepts: mergedConcepts,
+  };
+}
+
+/**
+ * Remaps per-concept chat histories after an attach merge using `nodeIdRedirects`,
+ * unioning histories when two concepts merge without dropping any message.
+ */
+export function remapChatsWithRedirects(
+  chats: DriveChatsFile,
+  nodeIdRedirects: Record<string, string>,
+  nowIso = new Date().toISOString()
+): DriveChatsFile {
+  if (Object.keys(nodeIdRedirects).length === 0) {
+    return chats;
+  }
+
+  const resolveId = (id: string): string => {
+    let current = id;
+    const seen = new Set<string>();
+    while (nodeIdRedirects[current] && !seen.has(current)) {
+      seen.add(current);
+      current = nodeIdRedirects[current];
+    }
+    return current;
+  };
+
+  const remapped: Record<string, ChatMessage[]> = {};
+  for (const [conceptId, list] of Object.entries(chats.concepts)) {
+    const targetId = resolveId(conceptId);
+    remapped[targetId] = mergeChatMessageLists(remapped[targetId], list);
+  }
+
+  return {
+    schemaVersion: 1,
+    graphId: chats.graphId,
+    updatedAt: nowIso,
+    concepts: remapped,
   };
 }

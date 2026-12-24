@@ -36,6 +36,7 @@ export const DriveFileRoleSchema = z.enum([
   "graph",
   "explanations",
   "progress",
+  "chats",
   "source-pdf",
 ]);
 export type DriveFileRole = z.infer<typeof DriveFileRoleSchema>;
@@ -56,6 +57,7 @@ export const DriveIndexGraphEntrySchema = z.object({
   graphFileId: z.string().min(1),
   explanationsFileId: z.string().min(1),
   progressFileId: z.string().min(1),
+  chatsFileId: z.string().min(1).optional(),
   sourcePdfs: z.array(SourcePdfMetaSchema),
   nodeCount: z.number().int().min(0),
   understoodCount: z.number().int().min(0),
@@ -105,6 +107,26 @@ export const DriveProgressFileSchema = z.object({
   concepts: z.record(z.string(), ConceptProgressEntrySchema),
 });
 export type DriveProgressFile = z.infer<typeof DriveProgressFileSchema>;
+
+export const ChatMessageSchema = z.object({
+  id: z.string().min(1),
+  role: z.enum(["user", "assistant"]),
+  content: z.string(),
+  createdAt: z.string(),
+  provider: z.enum(["groq", "gemini"]).optional(),
+  model: z.string().optional(),
+  promptVersion: z.string().optional(),
+  refused: z.boolean().optional(),
+});
+export type ChatMessage = z.infer<typeof ChatMessageSchema>;
+
+export const DriveChatsFileSchema = z.object({
+  schemaVersion: z.literal(1),
+  graphId: z.string().min(1),
+  updatedAt: z.string(),
+  concepts: z.record(z.string(), z.array(ChatMessageSchema)),
+});
+export type DriveChatsFile = z.infer<typeof DriveChatsFileSchema>;
 
 export type DriveErrorCode =
   | "SIGN_IN_CANCELLED"
@@ -233,3 +255,31 @@ export const ExplainRequestSchema = z.object({
   bypassCache: z.boolean().optional(),
 });
 export type ExplainRequest = z.infer<typeof ExplainRequestSchema>;
+
+export const ChatRequestMessageSchema = z.object({
+  role: z.enum(["user", "assistant"]),
+  content: z.string().min(1).max(6000),
+});
+
+export const ChatRequestSchema = z.object({
+  targetNode: TopologyNodeSchema,
+  topology: z.object({
+    nodes: z.array(TopologyNodeSchema),
+    edges: z.array(TopologyEdgeSchema),
+  }),
+  knownNodeIds: z.array(z.string()).default([]),
+  sourceChunks: z.array(DocumentChunkSchema).default([]),
+  recentMessages: z.array(ChatRequestMessageSchema).max(20).default([]),
+  question: z.string().trim().min(1).max(2000),
+});
+export type ChatRequest = z.infer<typeof ChatRequestSchema>;
+
+export const ChatResponseSchema = z.object({
+  reply: z.string(),
+  provider: z.enum(["groq", "gemini"]),
+  model: z.string(),
+  promptVersion: z.string(),
+  refused: z.boolean(),
+  sourceTrimmed: z.boolean().optional(),
+});
+export type ChatResponse = z.infer<typeof ChatResponseSchema>;

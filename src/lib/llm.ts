@@ -10,7 +10,7 @@ import {
   GEMINI_MODEL_CHAIN,
 } from "@/config/gemini";
 import type { MergeGraphInput } from "@/types/drive";
-import { buildExplanationPrompt } from "@/lib/prompts";
+import { buildChatPrompt, buildExplanationPrompt, type ChatPromptMessage } from "@/lib/prompts";
 import { sanitizeExplanationText } from "@/lib/math-render";
 import {
   MergePlanSchema,
@@ -303,7 +303,7 @@ async function sleepWithJitter(attempt: number): Promise<void> {
 }
 
 export interface GeminiCallContext {
-  step: "ocr" | "extract" | "merge" | "explain";
+  step: "ocr" | "extract" | "merge" | "explain" | "chat";
   chunk?: string;
 }
 
@@ -962,6 +962,60 @@ export async function generateConstrainedExplanation(params: {
   const raw = parseExplanationJson(text);
   return {
     ...resolveExplanationOutput(raw, missingNodes),
+    model,
+  };
+}
+
+export const LLMChatReplyRawSchema = z.object({
+  reply: z.string().min(1),
+});
+
+/**
+ * Parses a study chat JSON reply (from Groq or Gemini) using the same LaTeX-safe
+ * backslash repair as explanations and OCR. Invalid JSON or schema mismatches throw.
+ */
+export function parseChatReplyJson(rawText: string): { reply: string } {
+  const cleaned = stripMarkdownFences(rawText);
+  const repaired = escapeInvalidJsonBackslashes(cleaned, true);
+  const parsed: unknown = JSON.parse(repaired);
+  return LLMChatReplyRawSchema.parse(parsed);
+}
+
+/**
+ * Generates a study chat reply via Gemini fallback using the existing 15 req/min pacer
+ * and GEMINI_EXPLAIN_MODEL_CHAIN. Never caches chat messages.
+ */
+export async function generateGeminiChatReply(params: {
+  targetNode: ConceptNode;
+  graphNodes: ConceptNode[];
+  knownNodes: ConceptNode[];
+  missingNodes: ConceptNode[];
+  sourceChunks: DocumentChunk[];
+  recentMessages: ChatPromptMessage[];
+  question: string;
+  sourceTrimmed?: boolean;
+  apiKey: string;
+}): Promise<{ reply: string; model: string }> {
+  const ai = getClient(params.apiKey);
+  const { systemPrompt, userPrompt } = buildChatPrompt(params);
+
+  const { text, model } = await generateContentWithFallback({
+    ai,
+    apiKey: params.apiKey,
+    contents: userPrompt,
+    models: GEMINI_EXPLAIN_MODEL_CHAIN,
+    context: { step: "chat", chunk: params.targetNode.label.slice(0, 60) },
+    config: {
+      systemInstruction: systemPrompt,
+      responseMimeType: "application/json",
+      maxOutputTokens: 2048,
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+    },
+  });
+
+  const parsed = parseChatReplyJson(text);
+  return {
+    reply: sanitizeExplanationText(parsed.reply),
     model,
   };
 }

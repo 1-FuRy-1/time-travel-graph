@@ -24,6 +24,11 @@ export const GROQ_EXPLAIN_REASONING_EFFORT = "medium" as const;
  */
 export const GROQ_FREE_TIER_TPM_BUDGET = 7_500;
 export const GROQ_EXPLAIN_MAX_OUTPUT_TOKENS = 3_200;
+export const GROQ_CHAT_MAX_OUTPUT_TOKENS = 1_500;
 export const GROQ_ESTIMATED_CHARS_PER_TOKEN = 3; // conservative for math/LaTeX-heavy notes
 export const GROQ_MAX_SOURCE_CHARS = 9_800;
+export const GROQ_CHAT_MAX_SOURCE_CHARS = 8_000;
+export const GROQ_CHAT_MAX_CONCEPT_LIST_CHARS = 4_500;
+export const GROQ_CHAT_MAX_HISTORY_CHARS = 3_600;
+export const CHAT_MAX_RECENT_MESSAGES = 8;
 export const GROQ_REQUEST_TIMEOUT_MS = 30_000;

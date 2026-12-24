@@ -8,17 +8,24 @@ import { AtlasViewer } from "@/components/atlas/AtlasViewer";
 import { GeminiKeyModal, ReconnectDriveBanner } from "@/components/drive/DriveGate";
 import { saveReturnRoute } from "@/lib/drive/auth";
 import { getAncestorIds } from "@/lib/graph";
-import { getUnderstoodCount, getUnderstoodNodeIds } from "@/lib/drive-merge";
+import { getUnderstoodCount, getUnderstoodNodeIds, mergeChatsFiles } from "@/lib/drive-merge";
 import { createProgressQueue } from "@/lib/progress-queue";
+import { findChatPriorityChunkIds } from "@/lib/prompts";
 import { useDrive } from "@/lib/drive/context";
 import {
+  ensureChatsFileForGraph,
   loadGraphBundle,
   loadIndexFile,
+  makeEmptyChats,
+  saveChatsMerged,
   saveExplanationsMerged,
   saveProgressMerged,
 } from "@/lib/drive/sync";
 import { ATLAS_PALETTE } from "@/styles/atlas-tokens";
 import type {
+  ChatMessage,
+  ChatResponse,
+  DriveChatsFile,
   DriveExplanationsFile,
   DriveGraphFile,
   DriveIndexGraphEntry,
@@ -84,7 +91,20 @@ function AtlasByIdInner() {
   const [graphFile, setGraphFile] = useState<DriveGraphFile | null>(null);
   const [explanationsFile, setExplanationsFile] = useState<DriveExplanationsFile | null>(null);
   const [progressFile, setProgressFile] = useState<DriveProgressFile | null>(null);
+  const [chatsFile, setChatsFile] = useState<DriveChatsFile | null>(null);
+  const [chatsCorrupt, setChatsCorrupt] = useState(false);
+  const [chatPendingByConcept, setChatPendingByConcept] = useState<Record<string, boolean>>({});
+  const [chatErrorByConcept, setChatErrorByConcept] = useState<Record<string, string | null>>({});
+  const [chatSaveFailedByConcept, setChatSaveFailedByConcept] = useState<Record<string, boolean>>({});
+  const [chatSavingByConcept, setChatSavingByConcept] = useState<Record<string, boolean>>({});
   const [warnings, setWarnings] = useState<string[]>([]);
+
+  const chatsFileRef = useRef<DriveChatsFile | null>(null);
+  const chatsCorruptRef = useRef(false);
+  const loadedGraphIdRef = useRef<string | null>(null);
+  const chatSaveChainsRef = useRef<Map<string, Promise<void>>>(new Map());
+  const pendingChatSnapshotsRef = useRef<Map<string, DriveChatsFile>>(new Map());
+  const lastChatTsRef = useRef(0);
 
   const progressQueueRef = useRef<ReturnType<typeof createProgressQueue> | null>(null);
   const progressGraphIdRef = useRef<string | null>(null);
@@ -147,9 +167,18 @@ function AtlasByIdInner() {
         if (cancelled) return;
 
         loadedKeyRef.current = loadKey;
+        loadedGraphIdRef.current = bundle.graphFile.id;
+        chatsFileRef.current = bundle.chatsFile;
+        chatsCorruptRef.current = bundle.chatsCorrupt;
         setGraphFile(bundle.graphFile);
         setExplanationsFile(bundle.explanationsFile);
         setProgressFile(bundle.progressFile);
+        setChatsFile(bundle.chatsFile);
+        setChatsCorrupt(bundle.chatsCorrupt);
+        setChatPendingByConcept({});
+        setChatErrorByConcept({});
+        setChatSaveFailedByConcept({});
+        setChatSavingByConcept({});
         setWarnings(bundle.warnings.map((w) => w.message));
         setLoading(false);
       } catch (err) {
@@ -388,6 +417,276 @@ function AtlasByIdInner() {
     ]
   );
 
+  const nextMonotonicIso = () => {
+    const nowMs = Math.max(Date.now(), lastChatTsRef.current + 1);
+    lastChatTsRef.current = nowMs;
+    return new Date(nowMs).toISOString();
+  };
+
+  const makeChatMsgId = (prefix: string) =>
+    `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+  /**
+   * Serialized per-graph chat save queue.
+   * - Never overwrites a corrupt Drive chat file.
+   * - Always merges against the latest remote Drive state via `saveChatsMerged`.
+   * - If a save fails, earlier history stays untouched on Drive and the new messages stay on screen.
+   */
+  const enqueueChatSave = useCallback(
+    (params: {
+      originGraphId: string;
+      originEntry: DriveIndexGraphEntry;
+      originFolderId: string;
+      conceptId: string;
+      snapshot: DriveChatsFile;
+      corrupt: boolean;
+    }) => {
+      const { originGraphId, originEntry, originFolderId, conceptId, snapshot, corrupt } = params;
+      if (corrupt) {
+        if (loadedGraphIdRef.current === originGraphId) {
+          setChatSaveFailedByConcept((prev) => ({ ...prev, [conceptId]: true }));
+        }
+        return;
+      }
+
+      const prevPending = pendingChatSnapshotsRef.current.get(originGraphId);
+      const mergedPending = mergeChatsFiles(prevPending ?? null, snapshot);
+      pendingChatSnapshotsRef.current.set(originGraphId, mergedPending);
+
+      if (loadedGraphIdRef.current === originGraphId) {
+        setChatSavingByConcept((prev) => ({ ...prev, [conceptId]: true }));
+      }
+
+      const prevChain = chatSaveChainsRef.current.get(originGraphId) ?? Promise.resolve();
+      const nextChain = prevChain
+        .catch(() => undefined)
+        .then(async () => {
+          const latestSnapshot = pendingChatSnapshotsRef.current.get(originGraphId) ?? mergedPending;
+          setSyncStatus("syncing");
+          try {
+            await runWithDriveErrorHandling(async () => {
+              const latestIndex = driveIndexRef.current;
+              const liveEntry =
+                (latestIndex ? findMatchingEntry(latestIndex.graphs, originEntry.id) : undefined) ??
+                originEntry;
+
+              if (liveEntry.chatsFileId) {
+                const merged = await saveChatsMerged(liveEntry.chatsFileId, latestSnapshot);
+                if (loadedGraphIdRef.current === originGraphId) {
+                  const reconciled = mergeChatsFiles(merged, chatsFileRef.current ?? latestSnapshot);
+                  chatsFileRef.current = reconciled;
+                  setChatsFile(reconciled);
+                  setChatSaveFailedByConcept({});
+                }
+              } else if (latestIndex && indexFileId) {
+                const ensured = await ensureChatsFileForGraph({
+                  folderId: originFolderId,
+                  indexFileId,
+                  currentIndex: latestIndex,
+                  entry: liveEntry,
+                  initialChats: latestSnapshot,
+                });
+                updateLocalIndex(ensured.index);
+                driveIndexRef.current = ensured.index;
+                if (entryRef.current?.id === ensured.entry.id) {
+                  entryRef.current = ensured.entry;
+                }
+                if (loadedGraphIdRef.current === originGraphId) {
+                  const reconciled = mergeChatsFiles(ensured.chats, chatsFileRef.current ?? latestSnapshot);
+                  chatsFileRef.current = reconciled;
+                  setChatsFile(reconciled);
+                  setChatSaveFailedByConcept({});
+                }
+              } else {
+                throw new Error("Drive index unavailable for saving chat.");
+              }
+              markSyncedNow();
+            });
+          } catch {
+            if (loadedGraphIdRef.current === originGraphId) {
+              setChatSaveFailedByConcept((prev) => ({ ...prev, [conceptId]: true }));
+            }
+          } finally {
+            if (loadedGraphIdRef.current === originGraphId) {
+              setChatSavingByConcept((prev) => ({ ...prev, [conceptId]: false }));
+            }
+          }
+        });
+
+      chatSaveChainsRef.current.set(originGraphId, nextChain);
+    },
+    [indexFileId, markSyncedNow, runWithDriveErrorHandling, setSyncStatus, updateLocalIndex]
+  );
+
+  const handleSendChatMessage = useCallback(
+    async (conceptId: string, question: string): Promise<boolean> => {
+      const originGraph = graphFile;
+      const originEntry = entryRef.current;
+      const originFolderId = folderId;
+      if (!originGraph || !originEntry || !originFolderId) return false;
+
+      if (!groqApiKey && !geminiApiKey) {
+        openKeyModal();
+        return false;
+      }
+
+      const targetNode = originGraph.graph.nodes.find((n) => n.id === conceptId);
+      if (!targetNode) return false;
+
+      const originGraphId = originGraph.id;
+      const originCorrupt = chatsCorruptRef.current;
+      const existingList = chatsFileRef.current?.concepts[conceptId] ?? [];
+      const recentMessages = existingList.slice(-8).map((m) => ({
+        role: m.role,
+        content: m.content,
+      }));
+
+      // Send chunks linked to the current concept or any concept named in the question (+ adjacent pages)
+      const priorityChunkIds = findChatPriorityChunkIds(originGraph.graph.nodes, targetNode, question);
+      const prioritySet = new Set(priorityChunkIds);
+      const linkedChunks = originGraph.chunks.filter((c) => prioritySet.has(c.id));
+      const pageNums = new Set<number>();
+      for (const c of linkedChunks) {
+        if (typeof c.pageNumber === "number") {
+          pageNums.add(c.pageNumber - 1);
+          pageNums.add(c.pageNumber);
+          pageNums.add(c.pageNumber + 1);
+        }
+      }
+      const sourceChunks =
+        pageNums.size > 0
+          ? originGraph.chunks.filter(
+              (c) => prioritySet.has(c.id) || (c.pageNumber !== undefined && pageNums.has(c.pageNumber))
+            )
+          : linkedChunks;
+
+      setChatPendingByConcept((prev) => ({ ...prev, [conceptId]: true }));
+      setChatErrorByConcept((prev) => ({ ...prev, [conceptId]: null }));
+
+      const userMsg: ChatMessage = {
+        id: makeChatMsgId("u"),
+        role: "user",
+        content: question,
+        createdAt: nextMonotonicIso(),
+      };
+
+      try {
+        const headers: Record<string, string> = { "Content-Type": "application/json" };
+        if (groqApiKey) headers["x-user-groq-key"] = groqApiKey;
+        if (geminiApiKey) headers["x-user-api-key"] = geminiApiKey;
+
+        const res = await fetch("/api/chat", {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            targetNode,
+            topology: {
+              nodes: originGraph.graph.nodes.map((n) => ({
+                id: n.id,
+                label: n.label,
+                shortSummary: n.shortSummary,
+                difficulty: n.difficulty,
+                origin: n.origin,
+                wikiQuery: n.wikiQuery,
+                depth: n.depth,
+                sourceChunkIds: n.sourceChunkIds,
+              })),
+              edges: originGraph.graph.edges.map((e) => ({
+                id: e.id,
+                source: e.source,
+                target: e.target,
+                weight: e.weight,
+                reason: e.reason,
+              })),
+            },
+            knownNodeIds: understoodIds,
+            sourceChunks,
+            recentMessages,
+            question,
+          }),
+        });
+
+        if (!res.ok) {
+          const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+          throw new Error(errBody.error || `Chat request failed (${res.status})`);
+        }
+
+        const data = (await res.json()) as ChatResponse;
+        const assistantMsg: ChatMessage = {
+          id: makeChatMsgId("a"),
+          role: "assistant",
+          content: data.reply,
+          createdAt: nextMonotonicIso(),
+          provider: data.provider,
+          model: data.model,
+          promptVersion: data.promptVersion,
+          refused: data.refused,
+        };
+
+        // Always bind the reply strictly to (originGraphId, conceptId), never whatever the user switched to
+        const baseChats =
+          loadedGraphIdRef.current === originGraphId
+            ? (chatsFileRef.current ?? makeEmptyChats(originGraphId))
+            : (pendingChatSnapshotsRef.current.get(originGraphId) ?? makeEmptyChats(originGraphId));
+        const nextSnapshot = mergeChatsFiles(baseChats, {
+          schemaVersion: 1,
+          graphId: originGraphId,
+          updatedAt: assistantMsg.createdAt,
+          concepts: {
+            [conceptId]: [userMsg, assistantMsg],
+          },
+        });
+
+        if (loadedGraphIdRef.current === originGraphId) {
+          chatsFileRef.current = nextSnapshot;
+          setChatsFile(nextSnapshot);
+        }
+
+        enqueueChatSave({
+          originGraphId,
+          originEntry,
+          originFolderId,
+          conceptId,
+          snapshot: nextSnapshot,
+          corrupt: originCorrupt,
+        });
+        return true;
+      } catch (err) {
+        if (loadedGraphIdRef.current === originGraphId) {
+          setChatErrorByConcept((prev) => ({
+            ...prev,
+            [conceptId]: err instanceof Error ? err.message : "Could not reply right now. Please retry.",
+          }));
+        }
+        return false;
+      } finally {
+        if (loadedGraphIdRef.current === originGraphId) {
+          setChatPendingByConcept((prev) => ({ ...prev, [conceptId]: false }));
+        }
+      }
+    },
+    [enqueueChatSave, folderId, geminiApiKey, graphFile, groqApiKey, openKeyModal, understoodIds]
+  );
+
+  const handleRetryChatSave = useCallback(
+    (conceptId: string) => {
+      const originGraph = graphFile;
+      const originEntry = entryRef.current;
+      const originFolderId = folderId;
+      const snapshot = chatsFileRef.current;
+      if (!originGraph || !originEntry || !originFolderId || !snapshot) return;
+      enqueueChatSave({
+        originGraphId: originGraph.id,
+        originEntry,
+        originFolderId,
+        conceptId,
+        snapshot,
+        corrupt: chatsCorruptRef.current,
+      });
+    },
+    [enqueueChatSave, folderId, graphFile]
+  );
+
   const handleRetryLoad = () => {
     loadedKeyRef.current = null;
     setRetryToken((t) => t + 1);
@@ -559,6 +858,14 @@ function AtlasByIdInner() {
         hasGroqKey={Boolean(groqApiKey)}
         onOpenKeyModal={openKeyModal}
         onRequestExplain={handleRequestExplain}
+        chatMessagesByConcept={chatsFile?.concepts ?? {}}
+        chatPendingByConcept={chatPendingByConcept}
+        chatErrorByConcept={chatErrorByConcept}
+        chatSaveFailedByConcept={chatSaveFailedByConcept}
+        chatSavingByConcept={chatSavingByConcept}
+        chatsCorrupt={chatsCorrupt}
+        onSendChatMessage={handleSendChatMessage}
+        onRetryChatSave={handleRetryChatSave}
       />
       <GeminiKeyModal theme="sage" />
     </>

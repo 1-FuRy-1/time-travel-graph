@@ -1,15 +1,18 @@
 import {
+  GROQ_CHAT_MAX_OUTPUT_TOKENS,
   GROQ_EXPLAIN_MAX_OUTPUT_TOKENS,
   GROQ_EXPLAIN_MODEL,
   GROQ_EXPLAIN_REASONING_EFFORT,
   GROQ_REQUEST_TIMEOUT_MS,
 } from "@/config/groq";
 import {
+  parseChatReplyJson,
   parseExplanationJson,
   resolveExplanationOutput,
   type LLMExplanationOutput,
 } from "@/lib/llm";
-import { buildExplanationPrompt } from "@/lib/prompts";
+import { sanitizeExplanationText } from "@/lib/math-render";
+import { buildChatPrompt, buildExplanationPrompt, type ChatPromptMessage } from "@/lib/prompts";
 import type { ConceptNode, DocumentChunk, ExternalReference } from "@/types/graph";
 
 const GROQ_MODELS_URL = "https://api.groq.com/openai/v1/models";
@@ -39,6 +42,15 @@ const GROQ_EXPLANATION_JSON_SCHEMA = {
     },
   },
   required: ["explanation", "analogy", "knownPrereqsUsed", "missingPrereqsFlagged"],
+} as const;
+
+const GROQ_CHAT_JSON_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    reply: { type: "string" },
+  },
+  required: ["reply"],
 } as const;
 
 export class GroqApiError extends Error {
@@ -312,6 +324,167 @@ export async function generateGroqExplanation(params: {
       `[groq] explain invalid JSON/schema model=${model} finish=${finishReason ?? "unknown"} chars=${rawContent.length}`
     );
     throw new GroqApiError(502, "Groq returned an unreadable explanation.", {
+      retryable: true,
+      shouldFallbackToGemini: true,
+    });
+  }
+}
+
+/**
+ * Generates a study chat reply via Groq Chat Completions using strict json_schema.
+ * Uses the same LaTeX backslash repair and prose sanitization as explanations.
+ * Never logs keys, PDF text, or chat messages, and never caches replies.
+ */
+export async function generateGroqChatReply(params: {
+  targetNode: ConceptNode;
+  graphNodes: ConceptNode[];
+  knownNodes: ConceptNode[];
+  missingNodes: ConceptNode[];
+  sourceChunks: DocumentChunk[];
+  recentMessages: ChatPromptMessage[];
+  question: string;
+  sourceTrimmed?: boolean;
+  apiKey: string;
+  model?: string;
+  maxCompletionTokens?: number;
+}): Promise<{ reply: string; model: string; usage: GroqUsage; finishReason: string | null }> {
+  const apiKey = params.apiKey.trim();
+  if (!apiKey) {
+    throw new GroqApiError(401, "MISSING_GROQ_KEY", {
+      retryable: false,
+      shouldFallbackToGemini: true,
+    });
+  }
+
+  const model = params.model ?? GROQ_EXPLAIN_MODEL;
+  const maxCompletionTokens = params.maxCompletionTokens ?? GROQ_CHAT_MAX_OUTPUT_TOKENS;
+  const { systemPrompt, userPrompt } = buildChatPrompt(params);
+
+  const body: Record<string, unknown> = {
+    model,
+    messages: [
+      { role: "system", content: systemPrompt },
+      { role: "user", content: userPrompt },
+    ],
+    response_format: {
+      type: "json_schema",
+      json_schema: {
+        name: "study_chat_reply",
+        strict: true,
+        schema: GROQ_CHAT_JSON_SCHEMA,
+      },
+    },
+    max_completion_tokens: maxCompletionTokens,
+    temperature: 0.3,
+  };
+
+  if (model.startsWith("openai/gpt-oss-")) {
+    body.reasoning_effort = GROQ_EXPLAIN_REASONING_EFFORT;
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(GROQ_CHAT_COMPLETIONS_URL, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify(body),
+      cache: "no-store",
+      signal: AbortSignal.timeout(GROQ_REQUEST_TIMEOUT_MS),
+    });
+  } catch (error) {
+    const isTimeout = error instanceof Error && /timeout|abort/i.test(error.name + error.message);
+    throw new GroqApiError(
+      isTimeout ? 504 : 503,
+      "Groq is temporarily unavailable right now. Please try again shortly.",
+      { retryable: true, shouldFallbackToGemini: true }
+    );
+  }
+
+  if (!res.ok) {
+    let detail = "";
+    try {
+      const errJson = (await res.json()) as GroqChatCompletionResponse;
+      if (typeof errJson.error?.message === "string") {
+        detail = redactKey(errJson.error.message, apiKey).slice(0, 200);
+      }
+    } catch {
+      // Ignore non-JSON error body
+    }
+
+    if (res.status === 401 || res.status === 403) {
+      throw new GroqApiError(
+        401,
+        "Your Groq API key appears invalid or lacks permission. Please update it in Settings.",
+        { retryable: false, shouldFallbackToGemini: false }
+      );
+    }
+
+    if (res.status === 429) {
+      console.warn(`[groq] chat rate-limited model=${model} status=429`);
+      throw new GroqApiError(
+        429,
+        "Groq rate limit reached right now. Please try again shortly.",
+        { retryable: true, shouldFallbackToGemini: true }
+      );
+    }
+
+    console.warn(`[groq] chat failed model=${model} status=${res.status}${detail ? ` msg=${detail}` : ""}`);
+    throw new GroqApiError(
+      res.status >= 400 ? res.status : 503,
+      "Groq is temporarily unavailable right now. Please try again shortly.",
+      { retryable: true, shouldFallbackToGemini: true }
+    );
+  }
+
+  let data: GroqChatCompletionResponse;
+  try {
+    data = (await res.json()) as GroqChatCompletionResponse;
+  } catch {
+    throw new GroqApiError(502, "Groq returned an invalid chat response.", {
+      retryable: true,
+      shouldFallbackToGemini: true,
+    });
+  }
+
+  const choice = data.choices?.[0];
+  const rawContent = choice?.message?.content;
+  const finishReason = choice?.finish_reason ?? null;
+
+  if (typeof rawContent !== "string" || !rawContent.trim()) {
+    throw new GroqApiError(502, "Groq returned an empty chat reply.", {
+      retryable: true,
+      shouldFallbackToGemini: true,
+    });
+  }
+
+  if (finishReason === "length") {
+    console.warn(`[groq] chat truncated model=${model} chars=${rawContent.length}`);
+    throw new GroqApiError(502, "Groq returned a truncated chat reply.", {
+      retryable: true,
+      shouldFallbackToGemini: true,
+    });
+  }
+
+  try {
+    const parsed = parseChatReplyJson(rawContent);
+    return {
+      reply: sanitizeExplanationText(parsed.reply),
+      model,
+      finishReason,
+      usage: {
+        promptTokens: data.usage?.prompt_tokens ?? null,
+        completionTokens: data.usage?.completion_tokens ?? null,
+        totalTokens: data.usage?.total_tokens ?? null,
+      },
+    };
+  } catch {
+    console.warn(
+      `[groq] chat invalid JSON/schema model=${model} finish=${finishReason ?? "unknown"} chars=${rawContent.length}`
+    );
+    throw new GroqApiError(502, "Groq returned an unreadable chat reply.", {
       retryable: true,
       shouldFallbackToGemini: true,
     });

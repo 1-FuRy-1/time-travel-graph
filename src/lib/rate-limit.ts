@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { NextRequest } from "next/server";
 import { UPLOAD_LIMITS } from "@/config/limits";
 
-export type RateLimitBucket = "verify-key" | "verify-groq-key" | "extract" | "merge" | "explain" | "ocr";
+export type RateLimitBucket = "verify-key" | "verify-groq-key" | "extract" | "merge" | "explain" | "chat" | "ocr";
 
 const WINDOW_MS = 60_000;
 const requestTimestamps = new Map<string, number[]>();
@@ -24,6 +24,7 @@ export const RATE_LIMIT_CONFIG: Record<RateLimitBucket, { perUser: number; perIp
   extract: { perUser: 40, perIp: 160 },
   merge: { perUser: 25, perIp: 100 },
   explain: { perUser: 60, perIp: 240 },
+  chat: { perUser: 60, perIp: 240 },
   ocr: { perUser: 150, perIp: 600 },
 };
 

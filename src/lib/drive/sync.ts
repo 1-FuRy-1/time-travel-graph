@@ -2,9 +2,11 @@
 
 import {
   getUnderstoodCount,
+  mergeChatsFiles,
   mergeExplanationsFiles,
   mergeIndexFiles,
   mergeProgressFiles,
+  remapChatsWithRedirects,
   remapExplanationsWithRedirects,
   remapProgressWithRedirects,
 } from "@/lib/drive-merge";
@@ -22,12 +24,14 @@ import {
 import {
   DRIVE_GEMINI_KEY_FILENAME,
   DRIVE_GROQ_KEY_FILENAME,
+  DriveChatsFileSchema,
   DriveExplanationsFileSchema,
   DriveGeminiKeyFileSchema,
   DriveGroqKeyFileSchema,
   DriveGraphFileSchema,
   DriveIndexSchema,
   DriveProgressFileSchema,
+  type DriveChatsFile,
   type DriveExplanationsFile,
   type DriveGeminiKeyFile,
   type DriveGroqKeyFile,
@@ -63,6 +67,15 @@ export function makeEmptyExplanations(graphId: string): DriveExplanationsFile {
     graphId,
     updatedAt: new Date().toISOString(),
     entries: {},
+  };
+}
+
+export function makeEmptyChats(graphId: string): DriveChatsFile {
+  return {
+    schemaVersion: 1,
+    graphId,
+    updatedAt: new Date().toISOString(),
+    concepts: {},
   };
 }
 
@@ -171,13 +184,131 @@ export async function saveExplanationsMerged(
   return merged;
 }
 
+/**
+ * Read-Merge-Write for chats_<id>.json.
+ * Strictly fails without overwriting if downloading remote throws ANY error (including
+ * CORRUPT_JSON) so a failed or partial read/save can never erase earlier chat history.
+ */
+export async function saveChatsMerged(
+  chatsFileId: string,
+  local: DriveChatsFile
+): Promise<DriveChatsFile> {
+  const remote = await downloadJsonFile(chatsFileId, DriveChatsFileSchema);
+  const merged = mergeChatsFiles(remote, {
+    ...local,
+    updatedAt: new Date().toISOString(),
+  });
+  await updateJsonFile(chatsFileId, merged);
+  return merged;
+}
+
+/**
+ * Ensures a chats_<id>.json file exists for an older graph lacking `chatsFileId`.
+ * Checks existing `role=chats` files in the folder first so concurrent tabs do not duplicate it.
+ */
+export async function ensureChatsFileForGraph(params: {
+  folderId: string;
+  indexFileId: string;
+  currentIndex: DriveIndex;
+  entry: DriveIndexGraphEntry;
+  initialChats: DriveChatsFile;
+}): Promise<{ chatsFileId: string; index: DriveIndex; entry: DriveIndexGraphEntry; chats: DriveChatsFile }> {
+  const { folderId, indexFileId, currentIndex, entry, initialChats } = params;
+
+  if (entry.chatsFileId) {
+    const merged = await saveChatsMerged(entry.chatsFileId, initialChats);
+    return { chatsFileId: entry.chatsFileId, index: currentIndex, entry, chats: merged };
+  }
+
+  const existingChatsFiles = await listAppFilesInFolder(folderId, "chats");
+  const match = existingChatsFiles.find((f) => f.appProperties?.graphId === entry.id);
+
+  let chatsFileId: string;
+  let savedChats: DriveChatsFile;
+  if (match) {
+    chatsFileId = match.id;
+    savedChats = await saveChatsMerged(chatsFileId, initialChats);
+  } else {
+    const fileStem = cleanGraphFileStem(entry.id);
+    const meta = await createJsonFile({
+      name: `chats_${fileStem}.json`,
+      folderId,
+      data: initialChats,
+      appProperties: { role: "chats", graphId: entry.id },
+    });
+    chatsFileId = meta.id;
+    savedChats = initialChats;
+  }
+
+  const now = new Date().toISOString();
+  const updatedEntry: DriveIndexGraphEntry = {
+    ...entry,
+    chatsFileId,
+    updatedAt: now,
+  };
+  const nextIndex = await saveIndexMerged(indexFileId, {
+    ...currentIndex,
+    updatedAt: now,
+    graphs: {
+      ...currentIndex.graphs,
+      [entry.id]: updatedEntry,
+    },
+  });
+
+  return { chatsFileId, index: nextIndex, entry: updatedEntry, chats: savedChats };
+}
+
+/**
+ * Deletes a graph's chat file(s) from Google Drive and then marks the graph deleted in index.json.
+ * Source PDFs remain untouched. Fails before hiding the graph if chat deletion fails.
+ */
+export async function deleteGraphAndChatsFromDrive(params: {
+  folderId: string;
+  indexFileId: string;
+  currentIndex: DriveIndex;
+  entry: DriveIndexGraphEntry;
+}): Promise<DriveIndex> {
+  const { folderId, indexFileId, currentIndex, entry } = params;
+  const chatIds = new Set<string>();
+  if (entry.chatsFileId) {
+    chatIds.add(entry.chatsFileId);
+  }
+
+  const folderChatFiles = await listAppFilesInFolder(folderId, "chats");
+  for (const file of folderChatFiles) {
+    if (file.appProperties?.graphId === entry.id) {
+      chatIds.add(file.id);
+    }
+  }
+
+  for (const chatId of chatIds) {
+    await deleteDriveFile(chatId);
+  }
+
+  const now = new Date().toISOString();
+  return saveIndexMerged(indexFileId, {
+    ...currentIndex,
+    updatedAt: now,
+    graphs: {
+      ...currentIndex.graphs,
+      [entry.id]: {
+        ...entry,
+        updatedAt: now,
+        deletedAt: now,
+      },
+    },
+  });
+}
+
 export async function loadGraphBundle(entry: DriveIndexGraphEntry): Promise<{
   graphFile: DriveGraphFile;
   explanationsFile: DriveExplanationsFile;
   progressFile: DriveProgressFile;
-  warnings: Array<{ file: "explanations" | "progress"; message: string }>;
+  chatsFile: DriveChatsFile;
+  chatsCorrupt: boolean;
+  warnings: Array<{ file: "explanations" | "progress" | "chats"; message: string }>;
 }> {
-  const warnings: Array<{ file: "explanations" | "progress"; message: string }> = [];
+  const warnings: Array<{ file: "explanations" | "progress" | "chats"; message: string }> = [];
 
   const graphFile = await downloadJsonFile(entry.graphFileId, DriveGraphFileSchema);
 
@@ -214,7 +345,27 @@ export async function loadGraphBundle(entry: DriveIndexGraphEntry): Promise<{
     }
   }
 
-  return { graphFile, explanationsFile, progressFile, warnings };
+  let chatsFile: DriveChatsFile = makeEmptyChats(entry.id);
+  let chatsCorrupt = false;
+  if (entry.chatsFileId) {
+    try {
+      chatsFile = await downloadJsonFile(entry.chatsFileId, DriveChatsFileSchema);
+    } catch (err) {
+      if (err instanceof DriveApiError && err.code === "CORRUPT_JSON") {
+        chatsCorrupt = true;
+        warnings.push({
+          file: "chats",
+          message:
+            "Study chat file could not be read cleanly; keeping it untouched on Drive so earlier messages are not overwritten.",
+        });
+        chatsFile = makeEmptyChats(entry.id);
+      } else {
+        throw err;
+      }
+    }
+  }
+
+  return { graphFile, explanationsFile, progressFile, chatsFile, chatsCorrupt, warnings };
 }
 
 function cleanGraphFileStem(graphId: string): string {
@@ -246,9 +397,10 @@ export async function createGraphBundleInDrive(params: {
   };
   const explanationsData = makeEmptyExplanations(graphId);
   const progressData = makeEmptyProgress(graphId);
+  const chatsData = makeEmptyChats(graphId);
 
   const fileStem = cleanGraphFileStem(graphId);
-  const [graphMeta, explanationsMeta, progressMeta] = await Promise.all([
+  const [graphMeta, explanationsMeta, progressMeta, chatsMeta] = await Promise.all([
     createJsonFile({
       name: `graph_${fileStem}.json`,
       folderId,
@@ -267,6 +419,12 @@ export async function createGraphBundleInDrive(params: {
       data: progressData,
       appProperties: { role: "progress", graphId },
     }),
+    createJsonFile({
+      name: `chats_${fileStem}.json`,
+      folderId,
+      data: chatsData,
+      appProperties: { role: "chats", graphId },
+    }),
   ]);
 
   const entry: DriveIndexGraphEntry = {
@@ -275,6 +433,7 @@ export async function createGraphBundleInDrive(params: {
     graphFileId: graphMeta.id,
     explanationsFileId: explanationsMeta.id,
     progressFileId: progressMeta.id,
+    chatsFileId: chatsMeta.id,
     sourcePdfs: [sourcePdf],
     nodeCount: graph.nodes.length,
     understoodCount: 0,
@@ -357,11 +516,26 @@ export async function saveAttachedSliceBundle(params: {
     updatedAt: now,
   };
 
-  await Promise.all([
+  const saves: Promise<unknown>[] = [
     updateJsonFile(entry.graphFileId, updatedGraphFile),
     saveProgressMerged(entry.progressFileId, remappedProgress),
     saveExplanationsMerged(entry.explanationsFileId, remappedExplanations),
-  ]);
+  ];
+
+  // Remap chats_<id>.json when present and readable (never overwrite a corrupt chat file)
+  if (entry.chatsFileId && Object.keys(nodeIdRedirects).length > 0) {
+    try {
+      const remoteChats = await downloadJsonFile(entry.chatsFileId, DriveChatsFileSchema);
+      const remappedChats = remapChatsWithRedirects(remoteChats, nodeIdRedirects, now);
+      saves.push(updateJsonFile(entry.chatsFileId, remappedChats));
+    } catch (err) {
+      if (!(err instanceof DriveApiError && err.code === "CORRUPT_JSON")) {
+        throw err;
+      }
+    }
+  }
+
+  await Promise.all(saves);
 
   const updatedEntry: DriveIndexGraphEntry = {
     ...entry,
@@ -396,6 +570,7 @@ export async function rebuildIndexFromFolder(
   const graphsById = new Map<string, string>();
   const explanationsById = new Map<string, string>();
   const progressById = new Map<string, string>();
+  const chatsById = new Map<string, string>();
 
   for (const file of files) {
     const role = file.appProperties?.role;
@@ -404,6 +579,7 @@ export async function rebuildIndexFromFolder(
     if (role === "graph") graphsById.set(graphId, file.id);
     if (role === "explanations") explanationsById.set(graphId, file.id);
     if (role === "progress") progressById.set(graphId, file.id);
+    if (role === "chats") chatsById.set(graphId, file.id);
   }
 
   const now = new Date().toISOString();
@@ -450,6 +626,7 @@ export async function rebuildIndexFromFolder(
         graphFileId,
         explanationsFileId,
         progressFileId,
+        chatsFileId: chatsById.get(graphId),
         sourcePdfs: graphFile.sourcePdfs,
         nodeCount: graphFile.graph.nodes.length,
         understoodCount,

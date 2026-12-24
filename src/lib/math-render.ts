@@ -2,8 +2,9 @@ import katex from "katex";
 
 /**
  * Removes stray LLM backslash artifacts in plain prose (`\'` -> `'`, trailing `\` at line ends
- * or solo `\` on blank lines) while leaving math (`$$...$$`, `$...$`) and inline code spans
- * untouched so real LaTeX (`\Theta`, `\frac`, `\\` in matrices) is preserved intact.
+ * or solo `\` on blank lines) while leaving fenced code blocks, inline code spans, and all math
+ * delimiters (`$$...$$`, `\[...\]`, `$...$`, `\(...\)`) untouched so real LaTeX (`\Theta`,
+ * `\frac`, `\\` in matrices) is preserved intact.
  */
 function stripStrayProseBackslashes(input: string): string {
   const safe = input.replaceAll("\0", "");
@@ -14,9 +15,11 @@ function stripStrayProseBackslashes(input: string): string {
     return `\0S${id}\0`;
   };
 
-  let protectedText = safe.replace(/\$\$[\s\S]+?\$\$/g, stash);
-  protectedText = protectedText.replace(/`[^`\n]+`/g, stash);
-  protectedText = protectedText.replace(/\$[^$\n]+?\$/g, stash);
+  // Single left-to-right pass so code blocks and inline code win over math delimiters.
+  const protectedText = safe.replace(
+    /```[\s\S]*?```|`[^`\n]+`|\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\$[^$\n]+?\$|\\\([^\n]+?\\\)/g,
+    stash
+  );
 
   const cleaned = protectedText
     .replace(/\\'/g, "'")
@@ -73,17 +76,26 @@ function renderInlineWithMath(segment: string): string {
     return `\0T${id}\0`;
   };
 
-  // Extract inline code and inline math BEFORE bold/italic parsing so spans like
-  // `**Classify $f(n)$**` or `*where $x > 0$*` never leave raw `**` or `*` markers.
-  let tokenized = safe.replace(
-    /`([^`\n]+)`/g,
-    (_m, code: string) =>
-      stash(
-        `<code class="rounded bg-white/10 px-1 py-0.5 font-mono text-[0.9em]">${escapeHtml(code)}</code>`
-      )
-  );
-  tokenized = tokenized.replace(/\$([^$\n]+?)\$/g, (_m, expr: string) =>
-    stash(renderLatex(expr, false))
+  // Single left-to-right pass extracts inline code and inline math (`$...$`, `\(...\)`,
+  // and inline `\[...\]` for compact contexts) BEFORE bold/italic parsing so spans like
+  // `**Classify \(f(n)\)**` never leave raw `**` or `*` markers and code spans stay literal.
+  const tokenized = safe.replace(
+    /`([^`\n]+)`|\$([^$\n]+?)\$|\\\(([^\n]+?)\\\)|\\\[([^\n]+?)\\\]/g,
+    (
+      _m,
+      code: string | undefined,
+      dollarExpr: string | undefined,
+      parenExpr: string | undefined,
+      bracketExpr: string | undefined
+    ) => {
+      if (code !== undefined) {
+        return stash(
+          `<code class="rounded bg-white/10 px-1 py-0.5 font-mono text-[0.9em]">${escapeHtml(code)}</code>`
+        );
+      }
+      const expr = dollarExpr ?? parenExpr ?? bracketExpr ?? "";
+      return stash(renderLatex(expr, false));
+    }
   );
 
   const formatted = escapeHtml(tokenized)
@@ -182,8 +194,9 @@ function renderProseBlock(block: string): string {
 }
 
 /**
- * Safely renders inline Markdown (`$...$` math, `**bold**`, `*italic*`, inline code)
- * without block `<p>` wrappers, suitable for compact UI elements such as prerequisite cards.
+ * Safely renders inline Markdown (`$...$`, `\(...\)`, and inline `\[...\]` math,
+ * `**bold**`, `*italic*`, inline code) without block `<p>` wrappers, suitable for
+ * compact UI elements such as prerequisite cards.
  */
 export function renderInlineMathToHtml(input: string): string {
   if (!input) return "";
@@ -191,27 +204,56 @@ export function renderInlineMathToHtml(input: string): string {
 }
 
 /**
- * Safely renders Markdown prose containing `$$...$$` display math, `$...$` inline math,
- * headings, bullet/numbered lists, `**bold**`, `*italic*`, and inline code into sanitized HTML.
+ * Safely renders Markdown prose containing fenced code blocks, inline code,
+ * display math (`$$...$$` and `\[...\]`), inline math (`$...$` and `\(...\)`),
+ * headings, bullet/numbered lists, `**bold**`, and `*italic*` into sanitized HTML.
  */
 export function renderMathTextToHtml(input: string): string {
   if (!input) return "";
 
   const parts: string[] = [];
-  const blockRegex = /\$\$([\s\S]+?)\$\$/g;
-  let lastIndex = 0;
+  // Single left-to-right pass so fenced code blocks and inline code spans are never
+  // interpreted as display math.
+  const blockRegex =
+    /```(?:[^\n`]*)\r?\n([\s\S]*?)```|```([\s\S]*?)```|`[^`\n]+`|\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]/g;
+  let proseStart = 0;
   let match: RegExpExecArray | null;
 
   while ((match = blockRegex.exec(input)) !== null) {
-    if (match.index > lastIndex) {
-      parts.push(renderProseBlock(input.slice(lastIndex, match.index)));
+    const fencedWithNewline = match[1];
+    const fencedInline = match[2];
+    const dollarBlock = match[3];
+    const bracketBlock = match[4];
+
+    // Leave inline code inside the current prose buffer for renderInlineWithMath.
+    if (
+      fencedWithNewline === undefined &&
+      fencedInline === undefined &&
+      dollarBlock === undefined &&
+      bracketBlock === undefined
+    ) {
+      continue;
     }
-    parts.push(`<div class="my-3 overflow-x-auto">${renderLatex(match[1], true)}</div>`);
-    lastIndex = blockRegex.lastIndex;
+
+    if (match.index > proseStart) {
+      parts.push(renderProseBlock(input.slice(proseStart, match.index)));
+    }
+
+    if (fencedWithNewline !== undefined || fencedInline !== undefined) {
+      const code = fencedWithNewline ?? fencedInline ?? "";
+      parts.push(
+        `<pre class="my-2 overflow-x-auto rounded-lg bg-black/5 px-3 py-2 font-mono text-[0.88em]"><code>${escapeHtml(code)}</code></pre>`
+      );
+    } else {
+      const expr = dollarBlock ?? bracketBlock ?? "";
+      parts.push(`<div class="my-3 overflow-x-auto">${renderLatex(expr, true)}</div>`);
+    }
+
+    proseStart = blockRegex.lastIndex;
   }
 
-  if (lastIndex < input.length) {
-    parts.push(renderProseBlock(input.slice(lastIndex)));
+  if (proseStart < input.length) {
+    parts.push(renderProseBlock(input.slice(proseStart)));
   }
 
   return parts.join("");

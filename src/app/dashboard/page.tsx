@@ -24,6 +24,7 @@ import {
 import { BracketButton } from "@/components/ui/BracketButton";
 import { saveReturnRoute } from "@/lib/drive/auth";
 import { useDrive } from "@/lib/drive/context";
+import { deleteGraphAndChatsFromDrive } from "@/lib/drive/sync";
 import { SAGE_PALETTE } from "@/styles/sage-tokens";
 import type { DriveIndexGraphEntry } from "@/types/drive";
 
@@ -33,10 +34,12 @@ export default function DashboardPage() {
     authStatus,
     hydrating,
     folderId,
+    indexFileId,
     driveIndex,
     geminiApiKey,
-    saveIndexUpdate,
+    updateLocalIndex,
     openKeyModal,
+    runWithDriveErrorHandling,
   } = useDrive();
 
   const [viewMode, setViewMode] = useState<"deck" | "list">("deck");
@@ -44,6 +47,7 @@ export default function DashboardPage() {
   const [attachTarget, setAttachTarget] = useState<DriveIndexGraphEntry | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DriveIndexGraphEntry | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const graphs = useMemo(() => {
     if (!driveIndex || !folderId || driveIndex.folderId !== folderId) return [];
@@ -69,27 +73,31 @@ export default function DashboardPage() {
   };
 
   const handleDeleteGraph = (entry: DriveIndexGraphEntry) => {
+    setDeleteError(null);
     setDeleteTarget(entry);
   };
 
   const confirmDeleteGraph = async () => {
-    if (!driveIndex || !deleteTarget) return;
+    if (!driveIndex || !deleteTarget || !folderId || !indexFileId) return;
     setDeleting(true);
+    setDeleteError(null);
     try {
-      const now = new Date().toISOString();
-      await saveIndexUpdate({
-        ...driveIndex,
-        updatedAt: now,
-        graphs: {
-          ...driveIndex.graphs,
-          [deleteTarget.id]: {
-            ...deleteTarget,
-            updatedAt: now,
-            deletedAt: now,
-          },
-        },
+      await runWithDriveErrorHandling(async () => {
+        const nextIndex = await deleteGraphAndChatsFromDrive({
+          folderId,
+          indexFileId,
+          currentIndex: driveIndex,
+          entry: deleteTarget,
+        });
+        updateLocalIndex(nextIndex);
       });
       setDeleteTarget(null);
+    } catch (err) {
+      setDeleteError(
+        err instanceof Error
+          ? err.message
+          : "Could not delete this graph's saved chats right now. Please retry."
+      );
     } finally {
       setDeleting(false);
     }
@@ -353,7 +361,11 @@ export default function DashboardPage() {
         <DeleteConfirmModal
           graphTitle={deleteTarget.title}
           deleting={deleting}
-          onCancel={() => setDeleteTarget(null)}
+          error={deleteError}
+          onCancel={() => {
+            setDeleteError(null);
+            setDeleteTarget(null);
+          }}
           onConfirm={() => void confirmDeleteGraph()}
         />
       )}

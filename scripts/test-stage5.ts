@@ -705,7 +705,7 @@ async function main() {
       "ReadingPanel must render math inside Needed first cards"
     );
     const termsSrc = await fs.readFile(path.join(origCwd, "src", "app", "terms", "page.tsx"), "utf8");
-    assert.ok(!/\bchat\b/i.test(termsSrc), "/terms must not mention chat yet");
+    assert.ok(termsSrc.includes("Groq") && termsSrc.includes("Gemini"), "/terms must describe Groq and Gemini");
     for (const routeFile of ["ocr", "extract", "merge"]) {
       const src = await fs.readFile(
         path.join(origCwd, "src", "app", "api", routeFile, "route.ts"),

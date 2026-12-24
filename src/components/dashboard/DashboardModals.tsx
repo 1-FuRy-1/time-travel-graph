@@ -769,6 +769,7 @@ export function PdfIngestModal({ mode, targetEntry, onClose, onSuccess }: PdfMod
 interface DeleteConfirmModalProps {
   graphTitle: string;
   deleting?: boolean;
+  error?: string | null;
   onCancel: () => void;
   onConfirm: () => void;
 }
@@ -776,6 +777,7 @@ interface DeleteConfirmModalProps {
 export function DeleteConfirmModal({
   graphTitle,
   deleting = false,
+  error = null,
   onCancel,
   onConfirm,
 }: DeleteConfirmModalProps) {
@@ -803,8 +805,15 @@ export function DeleteConfirmModal({
         <h2 className="text-xl font-semibold tracking-tight">Delete graph?</h2>
         <p className="mt-2 text-sm leading-relaxed" style={{ color: SAGE_PALETTE.inkSoft }}>
           Remove <strong style={{ color: SAGE_PALETTE.ink }}>&ldquo;{graphTitle}&rdquo;</strong> from
-          your dashboard? Your source PDF in Google Drive will remain untouched.
+          your dashboard? Its saved study chats will be deleted. Your source PDF in Google Drive
+          will remain untouched.
         </p>
+
+        {error && (
+          <p className="mt-3 text-xs leading-relaxed" style={{ color: SAGE_PALETTE.error }}>
+            {error}
+          </p>
+        )}
 
         <div className="mt-6 flex items-center justify-end gap-3">
           <BracketButton variant="ghost" onClick={onCancel} disabled={deleting}>
