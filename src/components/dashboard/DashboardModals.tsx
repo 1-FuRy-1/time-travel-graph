@@ -40,6 +40,9 @@ interface LimitsShape {
 interface PdfModalProps {
   mode: "new" | "attach";
   targetEntry?: DriveIndexGraphEntry;
+  /** Pinned target subject folder ID for creating a new graph (never changes while processing). */
+  subjectFolderId?: string;
+  subjectFolderName?: string;
   onClose: () => void;
   onSuccess: (graphId: string) => void;
 }
@@ -136,7 +139,14 @@ async function postJsonWithRetry<T>(params: {
   throw new Error(`${params.label} failed after ${maxAttempts} attempts.`);
 }
 
-export function PdfIngestModal({ mode, targetEntry, onClose, onSuccess }: PdfModalProps) {
+export function PdfIngestModal({
+  mode,
+  targetEntry,
+  subjectFolderId,
+  subjectFolderName,
+  onClose,
+  onSuccess,
+}: PdfModalProps) {
   const {
     folderId,
     indexFileId,
@@ -148,6 +158,10 @@ export function PdfIngestModal({ mode, targetEntry, onClose, onSuccess }: PdfMod
     markSyncedNow,
     runWithDriveErrorHandling,
   } = useDrive();
+
+  // Pin destination folder when modal opens so switching folders during processing can never retarget it
+  const pinnedSubjectFolderIdRef = useRef<string | undefined>(subjectFolderId);
+  const pinnedSubjectFolderNameRef = useRef<string | undefined>(subjectFolderName);
 
   const [limits, setLimits] = useState<LimitsShape>({
     AUTO_CHUNK_MAX_PAGES: UPLOAD_LIMITS.AUTO_CHUNK_MAX_PAGES,
@@ -176,6 +190,7 @@ export function PdfIngestModal({ mode, targetEntry, onClose, onSuccess }: PdfMod
   const [hasResumableState, setHasResumableState] = useState(false);
 
   const resumeRef = useRef<ResumeState | null>(null);
+  const submittingRef = useRef(false);
 
   useEffect(() => {
     fetch("/api/limits")
@@ -189,6 +204,7 @@ export function PdfIngestModal({ mode, targetEntry, onClose, onSuccess }: PdfMod
   }, []);
 
   const handleFileChange = async (selected: File | null) => {
+    if (running || submittingRef.current) return;
     setError(null);
     setHasResumableState(false);
     resumeRef.current = null;
@@ -216,6 +232,7 @@ export function PdfIngestModal({ mode, targetEntry, onClose, onSuccess }: PdfMod
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (running || submittingRef.current) return;
     setError(null);
 
     if (!geminiApiKey) {
@@ -252,8 +269,16 @@ export function PdfIngestModal({ mode, targetEntry, onClose, onSuccess }: PdfMod
     const resumeState = resumeRef.current;
 
     const graphId = mode === "attach" && targetEntry ? targetEntry.id : makeShortId();
+    const pinnedFolderId = pinnedSubjectFolderIdRef.current;
+    if (mode === "new" && !pinnedFolderId) {
+      setError("Select or create a subject folder before creating a graph.");
+      return;
+    }
+    const targetPdfFolderId =
+      mode === "attach" ? (targetEntry?.subjectFolderId ?? folderId) : pinnedFolderId!;
     const effectiveTitle = (title.trim() || file.name.replace(/\.pdf$/i, "")).slice(0, 200);
 
+    submittingRef.current = true;
     setRunning(true);
     setSyncStatus("syncing");
 
@@ -427,14 +452,14 @@ export function PdfIngestModal({ mode, targetEntry, onClose, onSuccess }: PdfMod
       setProgressText("Saving source PDF in your Drive folder...");
       setProgressPct(88);
       const existingPdf = await runWithDriveErrorHandling(() =>
-        findPdfInFolderByName(folderId, file.name)
+        findPdfInFolderByName(targetPdfFolderId, file.name)
       );
       const uploadedPdf =
         existingPdf ??
         (await runWithDriveErrorHandling(() =>
           uploadPdfToDrive({
             file,
-            folderId,
+            folderId: targetPdfFolderId,
             graphId,
             sourceId: primarySourceId,
             onProgress: (uploadPct) => {
@@ -458,6 +483,7 @@ export function PdfIngestModal({ mode, targetEntry, onClose, onSuccess }: PdfMod
         const { index: nextIndex } = await runWithDriveErrorHandling(() =>
           createGraphBundleInDrive({
             folderId,
+            subjectFolderId: pinnedFolderId,
             indexFileId,
             currentIndex: driveIndex,
             graphId,
@@ -516,6 +542,7 @@ export function PdfIngestModal({ mode, targetEntry, onClose, onSuccess }: PdfMod
         setHasResumableState(true);
       }
     } finally {
+      submittingRef.current = false;
       setRunning(false);
     }
   };
@@ -555,11 +582,20 @@ export function PdfIngestModal({ mode, targetEntry, onClose, onSuccess }: PdfMod
             </span>
           )}
           <h2 className="text-xl font-semibold tracking-tight">
-            {mode === "attach" ? `Attach PDF to "${targetEntry?.title}"` : "Create a new graph"}
+            {mode === "attach"
+              ? `Attach PDF to "${targetEntry?.title}"`
+              : pinnedSubjectFolderNameRef.current
+                ? `Create a new graph in "${pinnedSubjectFolderNameRef.current}"`
+                : "Create a new graph"}
           </h2>
         </div>
 
         <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4 text-sm">
+          <fieldset
+            disabled={running}
+            aria-busy={running}
+            className="space-y-4 border-0 p-0 disabled:cursor-not-allowed"
+          >
           {mode === "new" && (
             <div>
               <label
@@ -573,11 +609,14 @@ export function PdfIngestModal({ mode, targetEntry, onClose, onSuccess }: PdfMod
                 id="graph-title"
                 type="text"
                 value={title}
-                onChange={(e) => setTitle(e.target.value)}
+                onChange={(e) => {
+                  if (running || submittingRef.current) return;
+                  setTitle(e.target.value);
+                }}
                 placeholder="e.g., CS229 Machine Learning Notes"
                 required
                 disabled={running}
-                className="w-full border-b bg-transparent py-2 text-sm outline-none focus:border-[#141812]"
+                className="w-full border-b bg-transparent py-2 text-sm outline-none focus:border-[#141812] disabled:cursor-not-allowed disabled:opacity-50"
                 style={{
                   borderColor: SAGE_PALETTE.hairlineStrong,
                   color: SAGE_PALETTE.ink,
@@ -596,7 +635,15 @@ export function PdfIngestModal({ mode, targetEntry, onClose, onSuccess }: PdfMod
             </label>
             <label
               htmlFor="pdf-file-input"
-              className="flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed px-4 py-6 text-center text-xs transition-colors hover:bg-[#D4F57A]/20"
+              aria-disabled={running}
+              onClick={(e) => {
+                if (running || submittingRef.current) e.preventDefault();
+              }}
+              className={`flex flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed px-4 py-6 text-center text-xs transition-colors ${
+                running
+                  ? "pointer-events-none cursor-not-allowed opacity-50"
+                  : "cursor-pointer hover:bg-[#D4F57A]/20"
+              }`}
               style={{
                 backgroundColor: "rgba(255,255,255,0.65)",
                 borderColor: SAGE_PALETTE.hairlineStrong,
@@ -630,7 +677,9 @@ export function PdfIngestModal({ mode, targetEntry, onClose, onSuccess }: PdfMod
 
           {totalPages > 0 && (
             <div
-              className="space-y-3 rounded-xl border p-4"
+              className={`space-y-3 rounded-xl border p-4 transition-opacity ${
+                running ? "opacity-60" : ""
+              }`}
               style={{
                 backgroundColor: "rgba(212, 245, 122, 0.16)",
                 borderColor: SAGE_PALETTE.hairline,
@@ -657,12 +706,13 @@ export function PdfIngestModal({ mode, targetEntry, onClose, onSuccess }: PdfMod
                     value={startPage}
                     disabled={running}
                     onChange={(e) => {
+                      if (running || submittingRef.current) return;
                       const v = Math.max(1, Number(e.target.value) || 1);
                       setStartPage(v);
                       setHasResumableState(false);
                       resumeRef.current = null;
                     }}
-                    className="w-full border-b bg-transparent py-1.5 text-xs tabular-nums outline-none focus:border-[#141812]"
+                    className="w-full border-b bg-transparent py-1.5 text-xs tabular-nums outline-none focus:border-[#141812] disabled:cursor-not-allowed disabled:opacity-50"
                     style={{
                       borderColor: SAGE_PALETTE.hairlineStrong,
                       color: SAGE_PALETTE.ink,
@@ -680,12 +730,13 @@ export function PdfIngestModal({ mode, targetEntry, onClose, onSuccess }: PdfMod
                     value={endPage}
                     disabled={running}
                     onChange={(e) => {
+                      if (running || submittingRef.current) return;
                       const v = Math.min(totalPages, Math.max(startPage, Number(e.target.value) || startPage));
                       setEndPage(v);
                       setHasResumableState(false);
                       resumeRef.current = null;
                     }}
-                    className="w-full border-b bg-transparent py-1.5 text-xs tabular-nums outline-none focus:border-[#141812]"
+                    className="w-full border-b bg-transparent py-1.5 text-xs tabular-nums outline-none focus:border-[#141812] disabled:cursor-not-allowed disabled:opacity-50"
                     style={{
                       borderColor: SAGE_PALETTE.hairlineStrong,
                       color: SAGE_PALETTE.ink,
@@ -694,22 +745,31 @@ export function PdfIngestModal({ mode, targetEntry, onClose, onSuccess }: PdfMod
                 </div>
               </div>
 
-              <label className="flex cursor-pointer items-center gap-2 text-xs" style={{ color: SAGE_PALETTE.inkSoft }}>
+              <label
+                aria-disabled={running}
+                className={`flex items-center gap-2 text-xs ${
+                  running ? "cursor-not-allowed opacity-60" : "cursor-pointer"
+                }`}
+                style={{ color: SAGE_PALETTE.inkSoft }}
+              >
                 <input
                   type="checkbox"
                   checked={forceOcr}
                   disabled={running}
                   onChange={(e) => {
+                    if (running || submittingRef.current) return;
                     setForceOcr(e.target.checked);
                     setHasResumableState(false);
                     resumeRef.current = null;
                   }}
+                  className="disabled:cursor-not-allowed"
                 />
                 <ScanText className="h-3.5 w-3.5" style={{ color: SAGE_PALETTE.ink }} />
                 <span>Force OCR on all pages in range</span>
               </label>
             </div>
           )}
+          </fieldset>
 
           {running && (
             <div className="space-y-1.5">

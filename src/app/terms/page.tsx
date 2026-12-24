@@ -87,6 +87,20 @@ export default function TermsPage() {
                 messages for each concept in that graph (deleted when you delete that graph).
               </li>
               <li>Your uploaded source PDFs.</li>
+              <li>
+                <strong style={{ color: SAGE_PALETTE.ink }}>Subject folders:</strong> subfolders
+                inside your main Star Atlas folder used to organize graphs, their JSON files, and
+                uploaded PDFs. Existing graphs in the main folder remain under{" "}
+                <em>Ungrouped</em> unless you move them. Deleting a subject folder moves the folder
+                and everything inside it —{" "}
+                <strong style={{ color: SAGE_PALETTE.ink }}>
+                  including any files you added by hand inside that folder
+                </strong>{" "}
+                — to Google Drive Trash rather than permanently erasing it, so you can restore it
+                from Trash later. If a PDF is shared with a graph outside the folder being deleted,
+                Star Atlas moves that PDF to the surviving graph&apos;s folder first so it is not
+                lost. The main Star Atlas folder is never trashed or renamed by Star Atlas.
+              </li>
             </ul>
           </section>
 

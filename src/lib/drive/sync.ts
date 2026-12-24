@@ -1001,19 +1001,56 @@ export async function moveGraphToFolder(params: {
  * Moves a subject folder (and everything inside it) to Google Drive trash (`trashed: true`),
  * then marks the folder and its tracked graphs deleted in index.json.
  * Never permanently deletes, and strictly refuses to trash the main Star Atlas folder.
+ *
+ * Shared-PDF safety: before trashing the folder, checks every PDF referenced by surviving
+ * active graphs outside this folder. If any such PDF still sits inside `folderId`, it is
+ * moved to a surviving owner's folder first; if rescuing fails, trashing aborts so no
+ * surviving graph can lose its PDF.
  */
 export async function trashSubjectFolder(params: {
   mainFolderId: string;
   indexFileId: string;
   currentIndex: DriveIndex;
   folderId: string;
-}): Promise<{ index: DriveIndex; trashedGraphIds: string[] }> {
+}): Promise<{ index: DriveIndex; trashedGraphIds: string[]; rescuedSharedPdfIds: string[] }> {
   const { mainFolderId, indexFileId, currentIndex, folderId } = params;
   assertNotMainFolder(mainFolderId, folderId, "delete");
 
   const graphsInFolder = Object.values(currentIndex.graphs).filter(
     (g) => !g.deletedAt && g.subjectFolderId === folderId
   );
+  const survivingGraphs = Object.values(currentIndex.graphs).filter(
+    (g) => !g.deletedAt && g.subjectFolderId !== folderId
+  );
+
+  // Rescue any PDF still physically inside `folderId` that is referenced by a surviving graph
+  const survivingOwnerByPdfId = new Map<string, string>();
+  for (const g of survivingGraphs) {
+    const ownerDest = g.subjectFolderId ?? mainFolderId;
+    for (const pdf of g.sourcePdfs) {
+      if (!survivingOwnerByPdfId.has(pdf.driveFileId)) {
+        survivingOwnerByPdfId.set(pdf.driveFileId, ownerDest);
+      }
+    }
+  }
+
+  const rescuedSharedPdfIds: string[] = [];
+  for (const [pdfId, ownerDest] of survivingOwnerByPdfId.entries()) {
+    let meta;
+    try {
+      meta = await getFileMetadata(pdfId);
+    } catch (err) {
+      if (err instanceof DriveApiError && err.code === "FILE_NOT_FOUND") {
+        continue;
+      }
+      throw err;
+    }
+    if (!meta.trashed && (meta.parents ?? []).includes(folderId)) {
+      const safeDest = ownerDest === folderId ? mainFolderId : ownerDest;
+      await moveDriveFileToFolder(pdfId, safeDest);
+      rescuedSharedPdfIds.push(pdfId);
+    }
+  }
 
   // Move the folder to Drive Trash FIRST (never permanent DELETE).
   // If index save fails afterward, retrying is idempotent and the folder is safely recoverable.
@@ -1066,7 +1103,7 @@ export async function trashSubjectFolder(params: {
     },
   });
 
-  return { index: nextIndex, trashedGraphIds };
+  return { index: nextIndex, trashedGraphIds, rescuedSharedPdfIds };
 }
 
 // --- Saved Gemini API key in hidden Drive appDataFolder (never logged) ---

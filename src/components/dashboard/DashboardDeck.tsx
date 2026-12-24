@@ -7,6 +7,7 @@ import {
   ArrowUp,
   ExternalLink,
   FileText,
+  FolderInput,
   Paperclip,
   Plus,
   Trash2,
@@ -28,8 +29,15 @@ interface DashboardDeckProps {
   graphs: DriveIndexGraphEntry[];
   onOpenGraph: (graphId: string) => void;
   onAttachPdf: (entry: DriveIndexGraphEntry) => void;
+  onMoveGraph?: (entry: DriveIndexGraphEntry) => void;
   onDeleteGraph: (entry: DriveIndexGraphEntry) => void;
   onCreateNew: () => void;
+  /** Smaller capsule sizing for the split folder dashboard's right half. */
+  compact?: boolean;
+  /** Hide the "Create a new graph" capsule inside "Ungrouped". */
+  canCreateNew?: boolean;
+  /** Scope wheel/arrow events to this container when rendered beside FolderRoll. */
+  keyboardScope?: "window" | "container";
 }
 
 /**
@@ -45,24 +53,29 @@ export function DashboardDeck({
   graphs,
   onOpenGraph,
   onAttachPdf,
+  onMoveGraph,
   onDeleteGraph,
   onCreateNew,
+  compact = false,
+  canCreateNew = true,
+  keyboardScope = "window",
 }: DashboardDeckProps) {
-  // Last capsule is always "Create a new graph"
-  const totalCards = graphs.length + 1;
+  // Last capsule is "Create a new graph" only when creation is allowed (subject folders)
+  const totalCards = canCreateNew ? graphs.length + 1 : graphs.length;
 
   const [activeIndex, setActiveIndex] = useState(0);
-  const [isCompact, setIsCompact] = useState(false);
+  const [isCompactViewport, setIsCompactViewport] = useState(false);
 
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
-  const stageSizeRef = useRef({ width: 680, height: 640 });
+  const stageSizeRef = useRef({ width: compact ? 480 : 680, height: compact ? 500 : 640 });
   const activeIndexRef = useRef(0);
   const targetIndexRef = useRef(0);
   const currentProgressRef = useRef(0);
   const rafIdRef = useRef<number | null>(null);
   const lastWallTimeRef = useRef(0);
   const reducedMotionRef = useRef(false);
-  const isCompactRef = useRef(false);
+  const isCompactRef = useRef(compact);
 
   const cardRefs = useRef<Array<HTMLDivElement | null>>([]);
   const detailRefs = useRef<Array<HTMLDivElement | null>>([]);
@@ -96,17 +109,19 @@ export function DashboardDeck({
       stageSizeRef.current = { width: stageW, height: stageH };
 
       // Lay every card out at the FULL final front-card size (whole pixels, never scaled up!)
-      const cardW = Math.round(Math.min(stageW * 0.94, 620));
-      const cardH = compact ? 264 : 272;
+      const cardW = Math.round(Math.min(stageW * (compact ? 0.92 : 0.94), compact ? 460 : 620));
+      const cardH = compact ? 212 : 272;
       const baseLeft = Math.round((stageW - cardW) * 0.5);
       const baseTop = Math.round((stageH - cardH) * 0.5);
 
       // Neighbours scale DOWN from the final card size and sit strictly outside the front card bounds
       // so nothing ever overlaps or bleeds through behind Open / Attach PDF / the title.
       const baseNeighbourScale = compact ? 0.5 : 0.56;
-      const tightScale = stageH < 630 ? Math.max(0.44, (stageH - cardH - 56) / (2 * cardH)) : baseNeighbourScale;
+      const tightScale = stageH < (compact ? 500 : 630)
+        ? Math.max(0.42, (stageH - cardH - 44) / (2 * cardH))
+        : baseNeighbourScale;
       const neighbourScale = Math.min(baseNeighbourScale, tightScale);
-      const minGap = compact ? 16 : 20;
+      const minGap = compact ? 14 : 20;
       const slotOffsetY = Math.round(cardH * 0.5 + cardH * neighbourScale * 0.5 + minGap);
 
       if (counterRef.current) {
@@ -270,8 +285,9 @@ export function DashboardDeck({
 
   useEffect(() => {
     const syncEnv = () => {
-      isCompactRef.current = window.innerWidth < 768;
-      setIsCompact(isCompactRef.current);
+      const mobile = window.innerWidth < 768;
+      isCompactRef.current = compact || mobile;
+      setIsCompactViewport(mobile);
       applyCardTransforms(currentProgressRef.current, rafIdRef.current === null);
     };
     syncEnv();
@@ -310,6 +326,7 @@ export function DashboardDeck({
   }, [activeIndex, totalCards, applyCardTransforms]);
 
   useEffect(() => {
+    if (keyboardScope !== "window") return;
     const wheelGate = wheelGateRef.current;
 
     const onWheel = (e: WheelEvent) => {
@@ -351,7 +368,31 @@ export function DashboardDeck({
       window.removeEventListener("wheel", onWheel);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [stepTo, totalCards]);
+  }, [keyboardScope, stepTo, totalCards]);
+
+  const handleContainerWheel = (e: React.WheelEvent) => {
+    if (keyboardScope !== "container") return;
+    if (document.body.dataset.modalOpen === "true") return;
+    if (totalCards <= 1) return;
+    const step = wheelGateRef.current.consume(e.deltaY, performance.now());
+    if (step !== 0) {
+      stepTo(targetIndexRef.current + step);
+    }
+  };
+
+  const handleContainerKeyDown = (e: React.KeyboardEvent) => {
+    if (keyboardScope !== "container") return;
+    if (document.body.dataset.modalOpen === "true") return;
+    const target = e.target as HTMLElement | null;
+    if (target?.tagName === "INPUT" || target?.tagName === "TEXTAREA") return;
+    if (e.key === "ArrowDown" || e.key === "ArrowRight") {
+      e.preventDefault();
+      stepTo(targetIndexRef.current + 1);
+    } else if (e.key === "ArrowUp" || e.key === "ArrowLeft") {
+      e.preventDefault();
+      stepTo(targetIndexRef.current - 1);
+    }
+  };
 
   const handleTouchStart = (e: React.TouchEvent) => {
     if (document.body.dataset.modalOpen === "true") return;
@@ -372,9 +413,15 @@ export function DashboardDeck({
     }
   };
 
+  const isSmallCard = compact || isCompactViewport;
+
   return (
     <div
-      className="font-sage relative flex h-full w-full items-center justify-center overflow-hidden px-4 sm:px-8"
+      ref={rootRef}
+      tabIndex={keyboardScope === "container" ? 0 : undefined}
+      onWheel={handleContainerWheel}
+      onKeyDown={handleContainerKeyDown}
+      className="font-sage relative flex h-full w-full items-center justify-center overflow-hidden px-3 outline-none focus-visible:ring-1 focus-visible:ring-[#141812]/30 sm:px-6"
       onTouchStart={handleTouchStart}
       onTouchEnd={handleTouchEnd}
     >
@@ -408,7 +455,7 @@ export function DashboardDeck({
         {Array.from({ length: totalCards }).map((_, idx) => {
           if (Math.abs(idx - activeIndex) > 1) return null;
 
-          const isCreateCard = idx === graphs.length;
+          const isCreateCard = canCreateNew && idx === graphs.length;
           const entry = !isCreateCard ? graphs[idx] : null;
           const pct =
             entry && entry.nodeCount > 0
@@ -423,13 +470,13 @@ export function DashboardDeck({
               }}
               className="absolute"
               style={{
-                width: "min(94vw, 620px)",
-                height: isCompact ? "264px" : "272px",
+                width: compact ? "min(92%, 460px)" : "min(94vw, 620px)",
+                height: compact ? "212px" : isSmallCard ? "264px" : "272px",
               }}
             >
               {/* Glass capsule shell (matches reference rounded pill + bright double rim + diagonal sheen) */}
               <div
-                className="relative h-full w-full overflow-hidden rounded-[88px] sm:rounded-[116px]"
+                className={`relative h-full w-full overflow-hidden ${compact ? "rounded-[74px] sm:rounded-[92px]" : "rounded-[88px] sm:rounded-[116px]"}`}
                 style={{
                   background: isCreateCard
                     ? "linear-gradient(155deg, rgba(232,248,184,0.62) 0%, rgba(255,255,255,0.46) 52%, rgba(212,245,122,0.34) 100%)"
@@ -515,32 +562,32 @@ export function DashboardDeck({
                   ref={(el) => {
                     detailRefs.current[idx] = el;
                   }}
-                  className="relative flex h-full w-full flex-col justify-between px-10 py-6 sm:px-14 sm:py-7"
+                  className={`relative flex h-full w-full flex-col justify-between ${compact ? "px-8 py-5 sm:px-11 sm:py-5" : "px-10 py-6 sm:px-14 sm:py-7"}`}
                   style={{
                     opacity: idx === activeIndex ? undefined : 0,
                     visibility: idx === activeIndex ? "visible" : "hidden",
                   }}
                 >
                   {isCreateCard ? (
-                    <div className="flex h-full flex-col items-center justify-center gap-5 text-center">
+                    <div className={`flex h-full flex-col items-center justify-center text-center ${compact ? "gap-3" : "gap-5"}`}>
                       <span
-                        className="flex h-12 w-12 items-center justify-center rounded-full border border-white/80"
+                        className={`flex items-center justify-center rounded-full border border-white/80 ${compact ? "h-9 w-9" : "h-12 w-12"}`}
                         style={{ backgroundColor: SAGE_PALETTE.lime }}
                       >
-                        <Plus className="h-6 w-6" style={{ color: SAGE_PALETTE.ink }} />
+                        <Plus className={compact ? "h-4 w-4" : "h-6 w-6"} style={{ color: SAGE_PALETTE.ink }} />
                       </span>
-                      <div className="space-y-1.5">
+                      <div className="space-y-1">
                         <h2
-                          className="text-2xl font-semibold tracking-[-0.02em] sm:text-3xl"
+                          className={`font-semibold tracking-[-0.02em] ${compact ? "text-xl" : "text-2xl sm:text-3xl"}`}
                           style={{ color: SAGE_PALETTE.ink }}
                         >
                           Create a new graph
                         </h2>
-                        <p className="text-xs sm:text-sm" style={{ color: SAGE_PALETTE.inkSoft }}>
+                        <p className={compact ? "text-xs" : "text-xs sm:text-sm"} style={{ color: SAGE_PALETTE.inkSoft }}>
                           Upload a PDF or scanned notes to build a prerequisite map.
                         </p>
                       </div>
-                      <BracketButton variant="primary" onClick={onCreateNew}>
+                      <BracketButton variant="primary" size={compact ? "sm" : "md"} onClick={onCreateNew}>
                         <Plus className="h-4 w-4" />
                         Create a new graph
                       </BracketButton>
@@ -549,10 +596,10 @@ export function DashboardDeck({
                     entry && (
                       <>
                         {/* Top row: title + delete */}
-                        <div className="flex items-start justify-between gap-4">
+                        <div className="flex items-start justify-between gap-3">
                           <div className="min-w-0">
                             <h2
-                              className="truncate text-2xl font-semibold tracking-[-0.025em] sm:text-[28px]"
+                              className={`truncate font-semibold tracking-[-0.025em] ${compact ? "text-xl sm:text-[22px]" : "text-2xl sm:text-[28px]"}`}
                               style={{ color: SAGE_PALETTE.ink }}
                             >
                               {entry.title}
@@ -622,7 +669,7 @@ export function DashboardDeck({
                         </div>
 
                         {/* Bottom actions */}
-                        <div className="flex items-center gap-3">
+                        <div className="flex flex-wrap items-center gap-2">
                           <BracketButton
                             variant="primary"
                             size="sm"
@@ -639,6 +686,16 @@ export function DashboardDeck({
                             <Paperclip className="h-3.5 w-3.5" />
                             Attach PDF
                           </BracketButton>
+                          {onMoveGraph && (
+                            <BracketButton
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => onMoveGraph(entry)}
+                            >
+                              <FolderInput className="h-3.5 w-3.5" />
+                              Move
+                            </BracketButton>
+                          )}
                         </div>
                       </>
                     )
