@@ -1,4 +1,4 @@
-import { GoogleGenAI, ThinkingLevel } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel, Type, type Schema } from "@google/genai";
 import { z } from "zod";
 import {
   GEMINI_EXPLAIN_MAX_OUTPUT_TOKENS,
@@ -51,6 +51,7 @@ interface ParsedGeminiError {
   status: number;
   code: string;
   message: string;
+  details?: string;
 }
 
 function parseGeminiSdkError(error: unknown, secretKey?: string): ParsedGeminiError {
@@ -63,18 +64,20 @@ function parseGeminiSdkError(error: unknown, secretKey?: string): ParsedGeminiEr
         : 0;
   let code = typeof errObj?.code === "string" ? errObj.code : "";
   let message = error instanceof Error ? error.message : String(error);
+  let details: string | undefined;
 
   // Google GenAI SDK often embeds JSON error payload inside error.message
   const trimmed = message.trim();
   if (trimmed.startsWith("{")) {
     try {
       const parsed = JSON.parse(trimmed) as {
-        error?: { code?: number; status?: string; message?: string };
+        error?: { code?: number; status?: string; message?: string; details?: unknown };
       };
       if (parsed.error) {
         if (!status && typeof parsed.error.code === "number") status = parsed.error.code;
         if (!code && typeof parsed.error.status === "string") code = parsed.error.status;
         if (typeof parsed.error.message === "string") message = parsed.error.message;
+        if (parsed.error.details !== undefined) details = JSON.stringify(parsed.error.details);
       }
     } catch {
       // Leave message as-is
@@ -84,12 +87,13 @@ function parseGeminiSdkError(error: unknown, secretKey?: string): ParsedGeminiEr
     if (jsonStart !== -1) {
       try {
         const parsed = JSON.parse(trimmed.slice(jsonStart)) as {
-          error?: { code?: number; status?: string; message?: string };
+          error?: { code?: number; status?: string; message?: string; details?: unknown };
         };
         if (parsed.error) {
           if (!status && typeof parsed.error.code === "number") status = parsed.error.code;
           if (!code && typeof parsed.error.status === "string") code = parsed.error.status;
           if (typeof parsed.error.message === "string") message = parsed.error.message;
+          if (parsed.error.details !== undefined) details = JSON.stringify(parsed.error.details);
         }
       } catch {
         // Leave message as-is
@@ -115,9 +119,39 @@ function parseGeminiSdkError(error: unknown, secretKey?: string): ParsedGeminiEr
   // Never leak the user's API key back into error strings or logs
   if (secretKey && secretKey.length > 4) {
     message = message.replaceAll(secretKey, "[REDACTED]");
+    if (details) details = details.replaceAll(secretKey, "[REDACTED]");
   }
 
-  return { status, code, message };
+  return { status, code, message, details };
+}
+
+function measureContentsSize(
+  contents: Parameters<GoogleGenAI["models"]["generateContent"]>[0]["contents"]
+): { chars: number; bytes: number; parts: number } {
+  if (typeof contents === "string") {
+    return { chars: contents.length, bytes: Buffer.byteLength(contents, "utf8"), parts: 1 };
+  }
+  if (!Array.isArray(contents)) {
+    return { chars: 0, bytes: 0, parts: 0 };
+  }
+  let chars = 0;
+  let bytes = 0;
+  for (const part of contents) {
+    if (typeof part === "string") {
+      chars += part.length;
+      bytes += Buffer.byteLength(part, "utf8");
+    } else if (part && typeof part === "object") {
+      const p = part as { text?: unknown; inlineData?: { data?: unknown } };
+      if (typeof p.text === "string") {
+        chars += p.text.length;
+        bytes += Buffer.byteLength(p.text, "utf8");
+      }
+      if (typeof p.inlineData?.data === "string") {
+        bytes += Math.ceil((p.inlineData.data.length * 3) / 4);
+      }
+    }
+  }
+  return { chars, bytes, parts: contents.length };
 }
 
 function isTransientStatus(status: number): boolean {
@@ -206,9 +240,11 @@ async function generateContentWithFallback(params: {
         const parsed = parseGeminiSdkError(err, params.apiKey);
         lastParsed = parsed;
 
-        // Log full Gemini error metadata (status, code, message, step, chunk) — never API keys or doc text
+        // TEMP diagnostic metadata (no API keys, no PDF text)
+        const size = measureContentsSize(params.contents);
+        const thinkingLevel = params.config.thinkingConfig?.thinkingLevel ?? "none";
         console.error(
-          `[gemini] step=${stepLabel} chunk=${chunkLabel} model=${model} attempt=${attempt}/${GEMINI_MAX_RETRIES_PER_MODEL} status=${parsed.status} code=${parsed.code}: ${parsed.message}`
+          `[gemini] step=${stepLabel} chunk=${chunkLabel} model=${model} attempt=${attempt}/${GEMINI_MAX_RETRIES_PER_MODEL} inputChars=${size.chars} inputBytes=${size.bytes} parts=${size.parts} mime=${params.config.responseMimeType ?? "none"} hasSchema=${Boolean(params.config.responseSchema)} thinking=${thinkingLevel} status=${parsed.status} code=${parsed.code}: ${parsed.message}${parsed.details ? ` details=${parsed.details}` : ""}`
         );
 
         // Fail immediately on invalid API keys or permission errors — no retry, no fallback
@@ -255,6 +291,184 @@ function stripMarkdownFences(rawText: string): string {
   return fenceMatch ? fenceMatch[1].trim() : trimmed;
 }
 
+const LATEX_T_COMMANDS = new Set([
+  "theta",
+  "times",
+  "text",
+  "textbf",
+  "textit",
+  "textrm",
+  "texttt",
+  "textsf",
+  "textnormal",
+  "textstyle",
+  "tau",
+  "top",
+  "tilde",
+  "tan",
+  "tanh",
+  "to",
+  "triangle",
+  "triangleq",
+  "triangledown",
+  "triangleleft",
+  "triangleright",
+  "tfrac",
+  "tbinom",
+  "therefore",
+  "thickapprox",
+  "thicksim",
+  "tiny",
+  "tag",
+  "tr",
+  "trace",
+  "transpose",
+  "twoheadrightarrow",
+  "twoheadleftarrow",
+]);
+
+const LATEX_N_COMMANDS = new Set([
+  "neq",
+  "ne",
+  "nabla",
+  "nu",
+  "notin",
+  "natural",
+  "norm",
+  "ni",
+  "nless",
+  "ngtr",
+  "nleq",
+  "ngeq",
+  "nparallel",
+  "nmid",
+  "nrightarrow",
+  "nleftarrow",
+  "nRightarrow",
+  "nLeftarrow",
+  "neg",
+  "newline",
+  "noindent",
+  "normalsize",
+  "notag",
+  "nonumber",
+  "nearrow",
+  "nwarrow",
+]);
+
+function readAsciiWord(input: string, start: number): string {
+  let end = start;
+  while (end < input.length) {
+    const code = input.charCodeAt(end);
+    const isLetter = (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+    if (!isLetter) break;
+    end++;
+  }
+  return input.slice(start, end);
+}
+
+/**
+ * String-aware JSON backslash repair.
+ * - Consumes already-valid escape pairs (`\\`, `\"`, `\/`, `\uXXXX`) intact so `\\Theta` is never
+ *   turned into invalid `\\\Theta`.
+ * - Escapes invalid escapes (e.g. `\Theta`, `\sigma`, `\underline`) so JSON.parse does not throw.
+ * - When `preserveLatexEscapes` is true (OCR), also escapes single-backslash LaTeX commands that
+ *   collide with JSON control escapes (`\b...`, `\f...`, `\r...`, and known `\t...` / `\n...`
+ *   commands such as `\theta`, `\frac`, `\neq`) before JSON.parse can silently turn them into
+ *   control characters (tab, form feed, backspace, carriage return, newline).
+ */
+export function escapeInvalidJsonBackslashes(
+  raw: string,
+  preserveLatexEscapes = false
+): string {
+  let out = "";
+  let inString = false;
+  let i = 0;
+
+  while (i < raw.length) {
+    const ch = raw[i];
+
+    if (!inString) {
+      out += ch;
+      if (ch === '"') inString = true;
+      i++;
+      continue;
+    }
+
+    if (ch === '"') {
+      out += ch;
+      inString = false;
+      i++;
+      continue;
+    }
+
+    if (ch !== "\\") {
+      out += ch;
+      i++;
+      continue;
+    }
+
+    const next = raw[i + 1];
+    if (next === undefined) {
+      out += "\\\\";
+      i++;
+      continue;
+    }
+
+    // Already-escaped backslash, quote, or slash — emit pair intact so `\\Theta` stays `\\Theta`.
+    if (next === "\\" || next === '"' || next === "/") {
+      out += `\\${next}`;
+      i += 2;
+      continue;
+    }
+
+    if (next === "u") {
+      const hex = raw.slice(i + 2, i + 6);
+      if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+        out += raw.slice(i, i + 6);
+        i += 6;
+      } else {
+        out += "\\\\";
+        i++;
+      }
+      continue;
+    }
+
+    if (next === "b" || next === "f" || next === "r" || next === "t" || next === "n") {
+      if (preserveLatexEscapes) {
+        const after = raw[i + 2] ?? "";
+        const isAsciiLetter =
+          (after >= "A" && after <= "Z") || (after >= "a" && after <= "z");
+        if (isAsciiLetter) {
+          if (next === "b" || next === "f" || next === "r") {
+            out += "\\\\";
+            i++;
+            continue;
+          }
+          const word = readAsciiWord(raw, i + 1);
+          if (
+            (next === "t" && LATEX_T_COMMANDS.has(word)) ||
+            (next === "n" && LATEX_N_COMMANDS.has(word))
+          ) {
+            out += "\\\\";
+            i++;
+            continue;
+          }
+        }
+      }
+      out += `\\${next}`;
+      i += 2;
+      continue;
+    }
+
+    // Any other single backslash escape (e.g. \Theta, \sigma, \cdot) is invalid JSON -> escape it.
+    out += "\\\\";
+    i++;
+  }
+
+  return out;
+}
+
 export function safeParseLLMJson<T>(rawText: string, schema: z.ZodSchema<T>): T {
   const cleaned = stripMarkdownFences(rawText);
   let parsed: unknown;
@@ -263,8 +477,7 @@ export function safeParseLLMJson<T>(rawText: string, schema: z.ZodSchema<T>): T 
     parsed = JSON.parse(cleaned);
   } catch (error) {
     if (error instanceof SyntaxError) {
-      // Escape lone backslashes not followed by valid JSON escape characters (e.g. LaTeX \frac, \sigma)
-      const sanitized = cleaned.replace(/\\(?!["\\/bfnrtu])/g, "\\\\");
+      const sanitized = escapeInvalidJsonBackslashes(cleaned, false);
       parsed = JSON.parse(sanitized);
     } else {
       throw error;
@@ -272,6 +485,19 @@ export function safeParseLLMJson<T>(rawText: string, schema: z.ZodSchema<T>): T 
   }
 
   return schema.parse(parsed);
+}
+
+/**
+ * Parses Gemini OCR JSON replies while preserving LaTeX backslashes even when a command collides
+ * with a valid JSON control escape (`\theta`, `\frac`, `\beta`, `\right`, `\neq`) and keeping
+ * normal `\n` line breaks intact. Invalid/truncated JSON and schema mismatches still throw so
+ * they are never cached.
+ */
+export function parseOcrTranscriptionJson(rawText: string): { pageNumber: number; text: string }[] {
+  const cleaned = stripMarkdownFences(rawText);
+  const repaired = escapeInvalidJsonBackslashes(cleaned, true);
+  const parsed: unknown = JSON.parse(repaired);
+  return OcrTranscriptionSchema.parse(parsed).pages;
 }
 
 /**
@@ -345,7 +571,7 @@ export async function verifyGeminiApiKey(
   };
 }
 
-const OcrTranscriptionSchema = z.object({
+export const OcrTranscriptionSchema = z.object({
   pages: z.array(
     z.object({
       pageNumber: z.number().int().min(1),
@@ -353,6 +579,24 @@ const OcrTranscriptionSchema = z.object({
     })
   ),
 });
+
+const OCR_RESPONSE_SCHEMA: Schema = {
+  type: Type.OBJECT,
+  properties: {
+    pages: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          pageNumber: { type: Type.INTEGER },
+          text: { type: Type.STRING },
+        },
+        required: ["pageNumber", "text"],
+      },
+    },
+  },
+  required: ["pages"],
+};
 
 export async function transcribeHandwrittenPages(
   pages: { pageNumber: number; mimeType: string; imageBase64: string }[],
@@ -385,12 +629,12 @@ export async function transcribeHandwrittenPages(
     context: { step: "ocr", chunk: `p.${pages.map((p) => p.pageNumber).join(",")}` },
     config: {
       responseMimeType: "application/json",
+      responseSchema: OCR_RESPONSE_SCHEMA,
       thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
     },
   });
 
-  const result = safeParseLLMJson(text, OcrTranscriptionSchema);
-  return result.pages;
+  return parseOcrTranscriptionJson(text);
 }
 
 export async function extractConceptGraph(
