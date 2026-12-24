@@ -37,6 +37,7 @@ export const DriveFileRoleSchema = z.enum([
   "explanations",
   "progress",
   "chats",
+  "subject-folder",
   "source-pdf",
 ]);
 export type DriveFileRole = z.infer<typeof DriveFileRoleSchema>;
@@ -51,6 +52,15 @@ export const SourcePdfMetaSchema = z.object({
 });
 export type SourcePdfMeta = z.infer<typeof SourcePdfMetaSchema>;
 
+export const DriveSubjectFolderSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1).max(120),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  deletedAt: z.string().optional(),
+});
+export type DriveSubjectFolder = z.infer<typeof DriveSubjectFolderSchema>;
+
 export const DriveIndexGraphEntrySchema = z.object({
   id: z.string().min(1),
   title: z.string().min(1).max(200),
@@ -58,6 +68,7 @@ export const DriveIndexGraphEntrySchema = z.object({
   explanationsFileId: z.string().min(1),
   progressFileId: z.string().min(1),
   chatsFileId: z.string().min(1).optional(),
+  subjectFolderId: z.string().min(1).optional(),
   sourcePdfs: z.array(SourcePdfMetaSchema),
   nodeCount: z.number().int().min(0),
   understoodCount: z.number().int().min(0),
@@ -71,6 +82,7 @@ export const DriveIndexSchema = z.object({
   folderId: z.string().min(1),
   updatedAt: z.string(),
   graphs: z.record(z.string(), DriveIndexGraphEntrySchema),
+  folders: z.record(z.string(), DriveSubjectFolderSchema).optional(),
 });
 export type DriveIndex = z.infer<typeof DriveIndexSchema>;
 

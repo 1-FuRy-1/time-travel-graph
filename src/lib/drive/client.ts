@@ -319,12 +319,159 @@ export async function listAppFilesInFolder(
   const q = encodeURIComponent(
     `'${folderId}' in parents and appProperties has { key='app' and value='${DRIVE_APP_ID_PROPERTY}' }${roleClause} and trashed = false`
   );
-  const fields = encodeURIComponent("files(id,name,mimeType,trashed,parents,modifiedTime,appProperties)");
-  const res = await driveFetch(
-    `${DRIVE_API_BASE}/files?q=${q}&fields=${fields}&pageSize=100`
+  const fields = encodeURIComponent(
+    "nextPageToken,files(id,name,mimeType,trashed,parents,modifiedTime,appProperties)"
   );
-  const data = (await res.json()) as { files?: DriveFileMeta[] };
-  return data.files ?? [];
+  const all: DriveFileMeta[] = [];
+  let pageToken: string | undefined;
+
+  while (true) {
+    const tokenClause = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : "";
+    const res = await driveFetch(
+      `${DRIVE_API_BASE}/files?q=${q}&fields=${fields}&pageSize=100${tokenClause}`
+    );
+    const data = (await res.json()) as { files?: DriveFileMeta[]; nextPageToken?: string };
+    if (data.files?.length) {
+      all.push(...data.files);
+    }
+    if (!data.nextPageToken) break;
+    pageToken = data.nextPageToken;
+  }
+
+  return all;
+}
+
+/**
+ * Lists non-trashed Star Atlas subject folders directly inside `mainFolderId`.
+ */
+export async function listSubjectFoldersInDrive(mainFolderId: string): Promise<DriveFileMeta[]> {
+  assertValidFolderId(mainFolderId);
+  const q = encodeURIComponent(
+    `'${mainFolderId}' in parents and mimeType = 'application/vnd.google-apps.folder' and appProperties has { key='app' and value='${DRIVE_APP_ID_PROPERTY}' } and appProperties has { key='role' and value='subject-folder' } and trashed = false`
+  );
+  const fields = encodeURIComponent(
+    "nextPageToken,files(id,name,mimeType,trashed,parents,modifiedTime,appProperties)"
+  );
+  const all: DriveFileMeta[] = [];
+  let pageToken: string | undefined;
+
+  while (true) {
+    const tokenClause = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : "";
+    const res = await driveFetch(
+      `${DRIVE_API_BASE}/files?q=${q}&fields=${fields}&pageSize=100${tokenClause}`
+    );
+    const data = (await res.json()) as { files?: DriveFileMeta[]; nextPageToken?: string };
+    if (data.files?.length) {
+      all.push(...data.files);
+    }
+    if (!data.nextPageToken) break;
+    pageToken = data.nextPageToken;
+  }
+
+  return all;
+}
+
+/**
+ * Creates a subfolder directly inside `parentFolderId` (never in My Drive root).
+ */
+export async function createSubfolderInFolder(
+  parentFolderId: string,
+  name: string,
+  appProperties: Record<string, string>
+): Promise<DriveFileMeta> {
+  assertValidFolderId(parentFolderId);
+  const res = await driveFetch(
+    `${DRIVE_API_BASE}/files?fields=id,name,mimeType,trashed,parents,modifiedTime,appProperties`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name,
+        parents: [parentFolderId],
+        mimeType: "application/vnd.google-apps.folder",
+        appProperties: {
+          app: DRIVE_APP_ID_PROPERTY,
+          ...appProperties,
+        },
+      }),
+    }
+  );
+  return (await res.json()) as DriveFileMeta;
+}
+
+/**
+ * Renames a Drive file or folder in place.
+ */
+export async function renameDriveFile(fileId: string, newName: string): Promise<DriveFileMeta> {
+  const res = await driveFetch(
+    `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?fields=id,name,mimeType,trashed,parents,modifiedTime,appProperties`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: newName }),
+    }
+  );
+  return (await res.json()) as DriveFileMeta;
+}
+
+/**
+ * Moves a Drive file or folder to Drive Trash (`trashed: true`) — never permanently deletes.
+ * Tolerates 404 so retries after a partial failure remain idempotent.
+ */
+export async function trashDriveFile(fileId: string): Promise<void> {
+  try {
+    await driveFetch(
+      `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?fields=id,trashed`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ trashed: true }),
+      }
+    );
+  } catch (err) {
+    if (err instanceof DriveApiError && err.code === "FILE_NOT_FOUND") {
+      return;
+    }
+    throw err;
+  }
+}
+
+/**
+ * Idempotently moves a Drive file into `destinationFolderId`.
+ * Reads current `parents` first; skips PATCH when already solely inside `destinationFolderId`.
+ */
+export async function moveDriveFileToFolder(
+  fileId: string,
+  destinationFolderId: string
+): Promise<DriveFileMeta> {
+  assertValidFolderId(destinationFolderId);
+  const meta = await getFileMetadata(fileId);
+  const currentParents = meta.parents ?? [];
+
+  if (currentParents.length === 1 && currentParents[0] === destinationFolderId) {
+    return meta;
+  }
+
+  const removeParents = currentParents.filter((p) => p !== destinationFolderId);
+  const params = new URLSearchParams({
+    fields: "id,name,mimeType,trashed,parents,modifiedTime,appProperties",
+  });
+  if (!currentParents.includes(destinationFolderId)) {
+    params.set("addParents", destinationFolderId);
+  }
+  if (removeParents.length > 0) {
+    params.set("removeParents", removeParents.join(","));
+  }
+
+  const res = await driveFetch(
+    `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?${params.toString()}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    }
+  );
+  return (await res.json()) as DriveFileMeta;
 }
 
 /**

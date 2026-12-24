@@ -116,11 +116,40 @@ export function mergeIndexFiles(remote: DriveIndex | null, local: DriveIndex): D
       ? remote.updatedAt
       : local.updatedAt;
 
+  // Union-merge subject folders with the same LWW updatedAt/deletedAt semantics as graphs
+  const hasFolders = Boolean(remote.folders || local.folders);
+  let mergedFolders: DriveIndex["folders"] | undefined;
+  if (hasFolders) {
+    const folders = { ...(remote.folders ?? {}) };
+    for (const [fid, localFolder] of Object.entries(local.folders ?? {})) {
+      const remoteFolder = folders[fid];
+      if (!remoteFolder) {
+        folders[fid] = localFolder;
+        continue;
+      }
+      const remoteStamp = remoteFolder.deletedAt
+        ? compareIsoTimestamps(remoteFolder.deletedAt, remoteFolder.updatedAt) >= 0
+          ? remoteFolder.deletedAt
+          : remoteFolder.updatedAt
+        : remoteFolder.updatedAt;
+      const localStamp = localFolder.deletedAt
+        ? compareIsoTimestamps(localFolder.deletedAt, localFolder.updatedAt) >= 0
+          ? localFolder.deletedAt
+          : localFolder.updatedAt
+        : localFolder.updatedAt;
+      if (compareIsoTimestamps(localStamp, remoteStamp) >= 0) {
+        folders[fid] = localFolder;
+      }
+    }
+    mergedFolders = folders;
+  }
+
   return {
     schemaVersion: 1,
     folderId: local.folderId || remote.folderId,
     updatedAt,
     graphs: mergedGraphs,
+    ...(mergedFolders ? { folders: mergedFolders } : {}),
   };
 }
 

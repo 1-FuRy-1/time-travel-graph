@@ -13,11 +13,17 @@ import {
 import {
   createAppDataJsonFile,
   createJsonFile,
+  createSubfolderInFolder,
   deleteDriveFile,
   downloadJsonFile,
   DriveApiError,
+  getFileMetadata,
   listAppDataFilesByName,
   listAppFilesInFolder,
+  listSubjectFoldersInDrive,
+  moveDriveFileToFolder,
+  renameDriveFile,
+  trashDriveFile,
   updateJsonFile,
   verifyFolderAccessible,
 } from "@/lib/drive/client";
@@ -39,6 +45,7 @@ import {
   type DriveIndex,
   type DriveIndexGraphEntry,
   type DriveProgressFile,
+  type DriveSubjectFolder,
   type SourcePdfMeta,
 } from "@/types/drive";
 import type { ConceptGraph, DocumentChunk } from "@/types/graph";
@@ -214,14 +221,19 @@ export async function ensureChatsFileForGraph(params: {
   initialChats: DriveChatsFile;
 }): Promise<{ chatsFileId: string; index: DriveIndex; entry: DriveIndexGraphEntry; chats: DriveChatsFile }> {
   const { folderId, indexFileId, currentIndex, entry, initialChats } = params;
+  const targetFolderId = entry.subjectFolderId ?? folderId;
 
   if (entry.chatsFileId) {
     const merged = await saveChatsMerged(entry.chatsFileId, initialChats);
     return { chatsFileId: entry.chatsFileId, index: currentIndex, entry, chats: merged };
   }
 
-  const existingChatsFiles = await listAppFilesInFolder(folderId, "chats");
-  const match = existingChatsFiles.find((f) => f.appProperties?.graphId === entry.id);
+  const existingChatsFiles = await listAppFilesInFolder(targetFolderId, "chats");
+  let match = existingChatsFiles.find((f) => f.appProperties?.graphId === entry.id);
+  if (!match && targetFolderId !== folderId) {
+    const mainChatsFiles = await listAppFilesInFolder(folderId, "chats");
+    match = mainChatsFiles.find((f) => f.appProperties?.graphId === entry.id);
+  }
 
   let chatsFileId: string;
   let savedChats: DriveChatsFile;
@@ -232,7 +244,7 @@ export async function ensureChatsFileForGraph(params: {
     const fileStem = cleanGraphFileStem(entry.id);
     const meta = await createJsonFile({
       name: `chats_${fileStem}.json`,
-      folderId,
+      folderId: targetFolderId,
       data: initialChats,
       appProperties: { role: "chats", graphId: entry.id },
     });
@@ -274,10 +286,19 @@ export async function deleteGraphAndChatsFromDrive(params: {
     chatIds.add(entry.chatsFileId);
   }
 
-  const folderChatFiles = await listAppFilesInFolder(folderId, "chats");
+  const targetFolderId = entry.subjectFolderId ?? folderId;
+  const folderChatFiles = await listAppFilesInFolder(targetFolderId, "chats");
   for (const file of folderChatFiles) {
     if (file.appProperties?.graphId === entry.id) {
       chatIds.add(file.id);
+    }
+  }
+  if (targetFolderId !== folderId) {
+    const mainChatFiles = await listAppFilesInFolder(folderId, "chats");
+    for (const file of mainChatFiles) {
+      if (file.appProperties?.graphId === entry.id) {
+        chatIds.add(file.id);
+      }
     }
   }
 
@@ -374,6 +395,7 @@ function cleanGraphFileStem(graphId: string): string {
 
 export async function createGraphBundleInDrive(params: {
   folderId: string;
+  subjectFolderId?: string;
   indexFileId: string;
   currentIndex: DriveIndex;
   graphId: string;
@@ -383,7 +405,18 @@ export async function createGraphBundleInDrive(params: {
   graph: ConceptGraph;
 }): Promise<{ index: DriveIndex; entry: DriveIndexGraphEntry }> {
   const now = new Date().toISOString();
-  const { folderId, indexFileId, currentIndex, graphId, title, sourcePdf, chunks, graph } = params;
+  const {
+    folderId,
+    subjectFolderId,
+    indexFileId,
+    currentIndex,
+    graphId,
+    title,
+    sourcePdf,
+    chunks,
+    graph,
+  } = params;
+  const targetFolderId = subjectFolderId ?? folderId;
 
   const graphData: DriveGraphFile = {
     schemaVersion: 1,
@@ -403,25 +436,25 @@ export async function createGraphBundleInDrive(params: {
   const [graphMeta, explanationsMeta, progressMeta, chatsMeta] = await Promise.all([
     createJsonFile({
       name: `graph_${fileStem}.json`,
-      folderId,
+      folderId: targetFolderId,
       data: graphData,
       appProperties: { role: "graph", graphId },
     }),
     createJsonFile({
       name: `explanations_${fileStem}.json`,
-      folderId,
+      folderId: targetFolderId,
       data: explanationsData,
       appProperties: { role: "explanations", graphId },
     }),
     createJsonFile({
       name: `progress_${fileStem}.json`,
-      folderId,
+      folderId: targetFolderId,
       data: progressData,
       appProperties: { role: "progress", graphId },
     }),
     createJsonFile({
       name: `chats_${fileStem}.json`,
-      folderId,
+      folderId: targetFolderId,
       data: chatsData,
       appProperties: { role: "chats", graphId },
     }),
@@ -434,6 +467,7 @@ export async function createGraphBundleInDrive(params: {
     explanationsFileId: explanationsMeta.id,
     progressFileId: progressMeta.id,
     chatsFileId: chatsMeta.id,
+    ...(subjectFolderId ? { subjectFolderId } : {}),
     sourcePdfs: [sourcePdf],
     nodeCount: graph.nodes.length,
     understoodCount: 0,
@@ -480,6 +514,11 @@ export async function saveAttachedSliceBundle(params: {
   } = params;
 
   const now = new Date().toISOString();
+
+  // If this graph lives in a subject folder, keep the newly attached PDF inside it too
+  if (entry.subjectFolderId) {
+    await moveDriveFileToFolder(newSourcePdf.driveFileId, entry.subjectFolderId);
+  }
 
   // 1. Read current progress & explanations from Drive before remapping
   const [remoteProgress, remoteExplanations] = await Promise.all([
@@ -558,43 +597,75 @@ export async function saveAttachedSliceBundle(params: {
 }
 
 /**
- * Rebuilds a corrupt/missing index.json by scanning all Star Atlas graph files inside `folderId`.
+ * Rebuilds a corrupt/missing index.json by scanning Star Atlas files inside the main folder
+ * AND every non-trashed subject folder inside it. Never moves existing graphs automatically.
  */
 export async function rebuildIndexFromFolder(
   folderId: string,
   existingIndexFileId?: string
 ): Promise<{ fileId: string; index: DriveIndex }> {
   await verifyFolderAccessible(folderId);
-  const files = await listAppFilesInFolder(folderId);
 
-  const graphsById = new Map<string, string>();
+  const [mainFiles, subjectFolders] = await Promise.all([
+    listAppFilesInFolder(folderId),
+    listSubjectFoldersInDrive(folderId),
+  ]);
+
+  const now = new Date().toISOString();
+  const folders: Record<string, DriveSubjectFolder> = {};
+  const scannedSources: Array<{ folderId: string; isMain: boolean; files: typeof mainFiles }> = [
+    { folderId, isMain: true, files: mainFiles },
+  ];
+
+  for (const sf of subjectFolders) {
+    if (sf.id === folderId) continue;
+    folders[sf.id] = {
+      id: sf.id,
+      name: sf.name,
+      createdAt: sf.modifiedTime || now,
+      updatedAt: sf.modifiedTime || now,
+    };
+    const subFiles = await listAppFilesInFolder(sf.id);
+    scannedSources.push({ folderId: sf.id, isMain: false, files: subFiles });
+  }
+
+  const graphsById = new Map<string, { fileId: string; sourceFolderId: string; isMain: boolean }>();
   const explanationsById = new Map<string, string>();
   const progressById = new Map<string, string>();
   const chatsById = new Map<string, string>();
 
-  for (const file of files) {
-    const role = file.appProperties?.role;
-    const graphId = file.appProperties?.graphId;
-    if (!graphId) continue;
-    if (role === "graph") graphsById.set(graphId, file.id);
-    if (role === "explanations") explanationsById.set(graphId, file.id);
-    if (role === "progress") progressById.set(graphId, file.id);
-    if (role === "chats") chatsById.set(graphId, file.id);
+  for (const src of scannedSources) {
+    for (const file of src.files) {
+      const role = file.appProperties?.role;
+      const graphId = file.appProperties?.graphId;
+      if (!graphId) continue;
+      if (role === "graph" && !graphsById.has(graphId)) {
+        graphsById.set(graphId, { fileId: file.id, sourceFolderId: src.folderId, isMain: src.isMain });
+      }
+      if (role === "explanations" && !explanationsById.has(graphId)) {
+        explanationsById.set(graphId, file.id);
+      }
+      if (role === "progress" && !progressById.has(graphId)) {
+        progressById.set(graphId, file.id);
+      }
+      if (role === "chats" && !chatsById.has(graphId)) {
+        chatsById.set(graphId, file.id);
+      }
+    }
   }
 
-  const now = new Date().toISOString();
   const graphs: Record<string, DriveIndexGraphEntry> = {};
 
-  for (const [graphId, graphFileId] of graphsById.entries()) {
+  for (const [graphId, graphLoc] of graphsById.entries()) {
     try {
-      const graphFile = await downloadJsonFile(graphFileId, DriveGraphFileSchema);
+      const graphFile = await downloadJsonFile(graphLoc.fileId, DriveGraphFileSchema);
 
       const fileStem = cleanGraphFileStem(graphId);
       let explanationsFileId = explanationsById.get(graphId);
       if (!explanationsFileId) {
         const meta = await createJsonFile({
           name: `explanations_${fileStem}.json`,
-          folderId,
+          folderId: graphLoc.sourceFolderId,
           data: makeEmptyExplanations(graphId),
           appProperties: { role: "explanations", graphId },
         });
@@ -606,7 +677,7 @@ export async function rebuildIndexFromFolder(
       if (!progressFileId) {
         const meta = await createJsonFile({
           name: `progress_${fileStem}.json`,
-          folderId,
+          folderId: graphLoc.sourceFolderId,
           data: makeEmptyProgress(graphId),
           appProperties: { role: "progress", graphId },
         });
@@ -623,10 +694,11 @@ export async function rebuildIndexFromFolder(
       graphs[graphId] = {
         id: graphId,
         title: graphFile.title,
-        graphFileId,
+        graphFileId: graphLoc.fileId,
         explanationsFileId,
         progressFileId,
         chatsFileId: chatsById.get(graphId),
+        ...(graphLoc.isMain ? {} : { subjectFolderId: graphLoc.sourceFolderId }),
         sourcePdfs: graphFile.sourcePdfs,
         nodeCount: graphFile.graph.nodes.length,
         understoodCount,
@@ -642,6 +714,7 @@ export async function rebuildIndexFromFolder(
     folderId,
     updatedAt: now,
     graphs,
+    ...(Object.keys(folders).length > 0 ? { folders } : {}),
   };
 
   if (existingIndexFileId) {
@@ -656,6 +729,344 @@ export async function rebuildIndexFromFolder(
     appProperties: { role: "index" },
   });
   return { fileId: meta.id, index: rebuilt };
+}
+
+// --- Stage 7A: Subject Folder Storage (inside main Star Atlas folder, trash only) ---
+
+function assertNotMainFolder(mainFolderId: string, targetFolderId: string, action: string): void {
+  const main = mainFolderId.trim();
+  const target = targetFolderId.trim();
+  if (!target || target.toLowerCase() === "root") {
+    throw new DriveApiError("FOLDER_NOT_FOUND", `Invalid folder ID for ${action}.`);
+  }
+  if (target === main) {
+    throw new DriveApiError(
+      "PERMISSION_DENIED",
+      `Cannot ${action} the main Star Atlas folder.`
+    );
+  }
+}
+
+function normalizeSubjectFolderName(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new DriveApiError("UNKNOWN", "Folder name cannot be empty.");
+  }
+  if (trimmed.length > 120) {
+    throw new DriveApiError("UNKNOWN", "Folder name must be 120 characters or fewer.");
+  }
+  return trimmed;
+}
+
+export function getActiveSubjectFolders(index: DriveIndex): DriveSubjectFolder[] {
+  return Object.values(index.folders ?? {})
+    .filter((f) => !f.deletedAt)
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export function getSubjectFolderDeleteWarning(params: {
+  currentIndex: DriveIndex;
+  folderId: string;
+}): { folderId: string; folderName: string; graphCount: number; message: string } {
+  const { currentIndex, folderId } = params;
+  const folderName = currentIndex.folders?.[folderId]?.name ?? "this folder";
+  const graphCount = Object.values(currentIndex.graphs).filter(
+    (g) => !g.deletedAt && g.subjectFolderId === folderId
+  ).length;
+
+  const message =
+    graphCount > 0
+      ? `Delete "${folderName}"? It contains ${graphCount} graph${graphCount === 1 ? "" : "s"}. Everything inside this folder will be moved to Google Drive trash, including any files you added by hand.`
+      : `Delete "${folderName}"? It will be moved to Google Drive trash, along with any files you added by hand inside it.`;
+
+  return { folderId, folderName, graphCount, message };
+}
+
+/**
+ * Creates a subject folder inside the main Star Atlas folder.
+ * Idempotent on retry: reuses an existing non-trashed Drive subject folder with the same name
+ * if a previous run created the folder on Drive before `index.json` finished updating.
+ */
+export async function createSubjectFolder(params: {
+  mainFolderId: string;
+  indexFileId: string;
+  currentIndex: DriveIndex;
+  name: string;
+}): Promise<{ index: DriveIndex; folder: DriveSubjectFolder }> {
+  const { mainFolderId, indexFileId, currentIndex } = params;
+  const cleanName = normalizeSubjectFolderName(params.name);
+
+  await verifyFolderAccessible(mainFolderId);
+  const existingFolders = await listSubjectFoldersInDrive(mainFolderId);
+  const matching = existingFolders.find(
+    (f) => f.id !== mainFolderId && f.name.trim().toLowerCase() === cleanName.toLowerCase()
+  );
+
+  const now = new Date().toISOString();
+  const folderMeta =
+    matching ??
+    (await createSubfolderInFolder(mainFolderId, cleanName, { role: "subject-folder" }));
+
+  const folder: DriveSubjectFolder = {
+    id: folderMeta.id,
+    name: folderMeta.name || cleanName,
+    createdAt: currentIndex.folders?.[folderMeta.id]?.createdAt ?? now,
+    updatedAt: now,
+  };
+
+  const nextIndex = await saveIndexMerged(indexFileId, {
+    ...currentIndex,
+    updatedAt: now,
+    folders: {
+      ...(currentIndex.folders ?? {}),
+      [folder.id]: folder,
+    },
+  });
+
+  return { index: nextIndex, folder };
+}
+
+/**
+ * Renames a subject folder on Drive and updates index.json. Never renames the main folder.
+ */
+export async function renameSubjectFolder(params: {
+  mainFolderId: string;
+  indexFileId: string;
+  currentIndex: DriveIndex;
+  folderId: string;
+  newName: string;
+}): Promise<{ index: DriveIndex; folder: DriveSubjectFolder }> {
+  const { mainFolderId, indexFileId, currentIndex, folderId } = params;
+  assertNotMainFolder(mainFolderId, folderId, "rename");
+  const cleanName = normalizeSubjectFolderName(params.newName);
+
+  await verifyFolderAccessible(folderId);
+
+  const duplicate = getActiveSubjectFolders(currentIndex).find(
+    (f) => f.id !== folderId && f.name.trim().toLowerCase() === cleanName.toLowerCase()
+  );
+  if (duplicate) {
+    throw new DriveApiError("UNKNOWN", `A folder named "${cleanName}" already exists.`);
+  }
+
+  await renameDriveFile(folderId, cleanName);
+
+  const now = new Date().toISOString();
+  const existing = currentIndex.folders?.[folderId];
+  const folder: DriveSubjectFolder = {
+    id: folderId,
+    name: cleanName,
+    createdAt: existing?.createdAt ?? now,
+    updatedAt: now,
+  };
+
+  const nextIndex = await saveIndexMerged(indexFileId, {
+    ...currentIndex,
+    updatedAt: now,
+    folders: {
+      ...(currentIndex.folders ?? {}),
+      [folderId]: folder,
+    },
+  });
+
+  return { index: nextIndex, folder };
+}
+
+/**
+ * Moves a graph and all of its exclusive Star Atlas files (graph, explanations, progress, chats,
+ * and source PDFs) to a subject folder — or back to the main folder when `targetSubjectFolderId`
+ * is null/undefined.
+ *
+ * Halfway-failure safe:
+ * - Each file move checks current Drive parents first (idempotent retry).
+ * - Does not update `entry.subjectFolderId` in index.json until every file move succeeds, so a
+ *   partial failure never hides, duplicates, or loses the graph.
+ * - Leaves any PDF shared with another active graph untouched and reports its ID in `skippedSharedPdfIds`.
+ */
+export async function moveGraphToFolder(params: {
+  mainFolderId: string;
+  indexFileId: string;
+  currentIndex: DriveIndex;
+  graphId: string;
+  targetSubjectFolderId: string | null | undefined;
+}): Promise<{
+  index: DriveIndex;
+  entry: DriveIndexGraphEntry;
+  movedFileIds: string[];
+  skippedSharedPdfIds: string[];
+}> {
+  const { mainFolderId, indexFileId, currentIndex, graphId } = params;
+  const entry = currentIndex.graphs[graphId];
+  if (!entry || entry.deletedAt) {
+    throw new DriveApiError("FILE_NOT_FOUND", "Graph not found in your Drive index.");
+  }
+
+  const normalizedTarget =
+    params.targetSubjectFolderId && params.targetSubjectFolderId.trim() !== mainFolderId.trim()
+      ? params.targetSubjectFolderId.trim()
+      : undefined;
+  const destinationFolderId = normalizedTarget ?? mainFolderId;
+
+  if (normalizedTarget) {
+    assertNotMainFolder(mainFolderId, normalizedTarget, "move into");
+    await verifyFolderAccessible(normalizedTarget);
+  } else {
+    await verifyFolderAccessible(mainFolderId);
+  }
+
+  // Detect PDFs shared with any other active graph by exact Drive file ID
+  const otherPdfIds = new Set<string>();
+  for (const other of Object.values(currentIndex.graphs)) {
+    if (other.id === entry.id || other.deletedAt) continue;
+    for (const pdf of other.sourcePdfs) {
+      otherPdfIds.add(pdf.driveFileId);
+    }
+  }
+
+  const fileIdsToMove = new Set<string>([
+    entry.graphFileId,
+    entry.explanationsFileId,
+    entry.progressFileId,
+  ]);
+  if (entry.chatsFileId) {
+    fileIdsToMove.add(entry.chatsFileId);
+  }
+
+  // Also capture any unlinked role=chats file matching this graph in its current/main folder
+  const sourceFolderId = entry.subjectFolderId ?? mainFolderId;
+  const searchFolders = new Set<string>([sourceFolderId, mainFolderId]);
+  for (const sf of searchFolders) {
+    const chatsInFolder = await listAppFilesInFolder(sf, "chats");
+    for (const f of chatsInFolder) {
+      if (f.appProperties?.graphId === entry.id) {
+        fileIdsToMove.add(f.id);
+      }
+    }
+  }
+
+  const skippedSharedPdfIds: string[] = [];
+  for (const pdf of entry.sourcePdfs) {
+    if (otherPdfIds.has(pdf.driveFileId)) {
+      skippedSharedPdfIds.push(pdf.driveFileId);
+    } else {
+      fileIdsToMove.add(pdf.driveFileId);
+    }
+  }
+
+  const movedFileIds: string[] = [];
+  const failed: Array<{ fileId: string; message: string }> = [];
+
+  for (const fileId of fileIdsToMove) {
+    try {
+      await moveDriveFileToFolder(fileId, destinationFolderId);
+      movedFileIds.push(fileId);
+    } catch (err) {
+      failed.push({
+        fileId,
+        message: err instanceof Error ? err.message : "Failed to move file.",
+      });
+    }
+  }
+
+  if (failed.length > 0) {
+    throw new DriveApiError(
+      "UNKNOWN",
+      `Moved ${movedFileIds.length} of ${fileIdsToMove.size} files; ${failed.length} failed (${failed[0].message}). Your graph is still intact — retry to finish moving.`
+    );
+  }
+
+  const now = new Date().toISOString();
+  const updatedEntry: DriveIndexGraphEntry = {
+    ...entry,
+    subjectFolderId: normalizedTarget,
+    updatedAt: now,
+  };
+  if (!normalizedTarget) {
+    delete updatedEntry.subjectFolderId;
+  }
+
+  const nextIndex = await saveIndexMerged(indexFileId, {
+    ...currentIndex,
+    updatedAt: now,
+    graphs: {
+      ...currentIndex.graphs,
+      [entry.id]: updatedEntry,
+    },
+  });
+
+  return { index: nextIndex, entry: updatedEntry, movedFileIds, skippedSharedPdfIds };
+}
+
+/**
+ * Moves a subject folder (and everything inside it) to Google Drive trash (`trashed: true`),
+ * then marks the folder and its tracked graphs deleted in index.json.
+ * Never permanently deletes, and strictly refuses to trash the main Star Atlas folder.
+ */
+export async function trashSubjectFolder(params: {
+  mainFolderId: string;
+  indexFileId: string;
+  currentIndex: DriveIndex;
+  folderId: string;
+}): Promise<{ index: DriveIndex; trashedGraphIds: string[] }> {
+  const { mainFolderId, indexFileId, currentIndex, folderId } = params;
+  assertNotMainFolder(mainFolderId, folderId, "delete");
+
+  const graphsInFolder = Object.values(currentIndex.graphs).filter(
+    (g) => !g.deletedAt && g.subjectFolderId === folderId
+  );
+
+  // Move the folder to Drive Trash FIRST (never permanent DELETE).
+  // If index save fails afterward, retrying is idempotent and the folder is safely recoverable.
+  await trashDriveFile(folderId);
+
+  // If any graph in this folder had a file left outside (e.g. an earlier partial move), trash it too.
+  for (const g of graphsInFolder) {
+    const candidateIds = [g.graphFileId, g.explanationsFileId, g.progressFileId];
+    if (g.chatsFileId) candidateIds.push(g.chatsFileId);
+    for (const fileId of candidateIds) {
+      try {
+        const meta = await getFileMetadata(fileId);
+        if (!meta.trashed && !(meta.parents ?? []).includes(folderId)) {
+          await trashDriveFile(fileId);
+        }
+      } catch (err) {
+        if (!(err instanceof DriveApiError && err.code === "FILE_NOT_FOUND")) {
+          throw err;
+        }
+      }
+    }
+  }
+
+  const now = new Date().toISOString();
+  const nextGraphs = { ...currentIndex.graphs };
+  const trashedGraphIds: string[] = [];
+  for (const g of graphsInFolder) {
+    nextGraphs[g.id] = {
+      ...g,
+      updatedAt: now,
+      deletedAt: now,
+    };
+    trashedGraphIds.push(g.id);
+  }
+
+  const existingFolder = currentIndex.folders?.[folderId];
+  const nextIndex = await saveIndexMerged(indexFileId, {
+    ...currentIndex,
+    updatedAt: now,
+    graphs: nextGraphs,
+    folders: {
+      ...(currentIndex.folders ?? {}),
+      [folderId]: {
+        id: folderId,
+        name: existingFolder?.name ?? "Deleted folder",
+        createdAt: existingFolder?.createdAt ?? now,
+        updatedAt: now,
+        deletedAt: now,
+      },
+    },
+  });
+
+  return { index: nextIndex, trashedGraphIds };
 }
 
 // --- Saved Gemini API key in hidden Drive appDataFolder (never logged) ---
