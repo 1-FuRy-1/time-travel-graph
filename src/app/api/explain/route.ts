@@ -4,6 +4,7 @@ import { GROQ_EXPLAIN_MODEL } from "@/config/groq";
 import { UPLOAD_LIMITS } from "@/config/limits";
 import {
   computeExplainCacheKey,
+  deleteCachedExplanation,
   getCachedExplanation,
   saveCachedExplanation,
 } from "@/lib/cache";
@@ -214,6 +215,7 @@ export async function POST(req: NextRequest) {
       });
 
     let groqError: GroqApiError | null = null;
+    let groqCacheKeyForInvalidation: string | null = null;
 
     // 1. Primary path: Groq (trimmed to stay safely inside free-tier per-minute token limits)
     if (groqApiKey) {
@@ -230,6 +232,7 @@ export async function POST(req: NextRequest) {
         groqBudgetChars
       );
       const groqCacheKey = makeExplainCacheKey("groq", GROQ_EXPLAIN_MODEL, groqTrim.chunks);
+      groqCacheKeyForInvalidation = groqCacheKey;
 
       if (!bypassCache) {
         const cachedGroq = await getCachedExplanation(groqCacheKey);
@@ -324,12 +327,13 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const primaryGeminiCacheKey = makeExplainCacheKey(
+      "gemini",
+      GEMINI_EXPLAIN_MODEL_CHAIN[0],
+      sourceChunks
+    );
+
     if (!bypassCache) {
-      const primaryGeminiCacheKey = makeExplainCacheKey(
-        "gemini",
-        GEMINI_EXPLAIN_MODEL_CHAIN[0],
-        sourceChunks
-      );
       const cachedGemini = await getCachedExplanation(primaryGeminiCacheKey);
       if (cachedGemini) {
         return NextResponse.json(
@@ -376,6 +380,14 @@ export async function POST(req: NextRequest) {
       };
 
       const geminiCacheKey = makeExplainCacheKey("gemini", llmOutput.model, sourceChunks);
+      if (bypassCache) {
+        if (groqCacheKeyForInvalidation) {
+          await deleteCachedExplanation(groqCacheKeyForInvalidation);
+        }
+        if (geminiCacheKey !== primaryGeminiCacheKey) {
+          await deleteCachedExplanation(primaryGeminiCacheKey);
+        }
+      }
       await saveCachedExplanation(geminiCacheKey, result);
       return NextResponse.json(result, { status: 200 });
     } catch (geminiErr) {

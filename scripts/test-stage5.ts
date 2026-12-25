@@ -190,8 +190,14 @@ async function main() {
     assert.ok(planText.includes(line), `Plan text mismatch on line: ${line}`);
   }
   assert.equal(EXPLANATION_TUTOR_PROMPT, expectedPromptLines.join("\n"));
-  assert.equal(EXPLANATION_PROMPT_VERSION, "explain-v4");
+  assert.equal(EXPLANATION_PROMPT_VERSION, "explain-v5");
   assert.equal(GROQ_EXPLAIN_REASONING_EFFORT, "medium");
+  assert.ok(
+    EXPLANATION_OUTPUT_CONTRACT.includes("verify every worked example against your own definitions, rules, tables, or formulas") &&
+      EXPLANATION_OUTPUT_CONTRACT.includes("trace every single step from start to finish"),
+    "Prompt must tell model to trace and verify every worked example step by step"
+  );
+  assert.ok(!/\bDFA\b|automaton/i.test(EXPLANATION_OUTPUT_CONTRACT), "Prompt must not hard-code anything about DFAs");
   assert.ok(
     EXPLANATION_OUTPUT_CONTRACT.includes("missingPrereqsFlagged[].reason") &&
       EXPLANATION_OUTPUT_CONTRACT.includes("Do NOT add a separate 'Prerequisite reminders' section"),
@@ -320,7 +326,12 @@ async function main() {
     assert.notEqual(
       baseKey,
       cacheMod.computeExplainCacheKey({ ...baseKeyPayload, promptVersion: "explain-v3" }),
-      "Old explain-v3 cache keys must never be reused by explain-v4"
+      "Old explain-v3 cache keys must never be reused by explain-v5"
+    );
+    assert.notEqual(
+      baseKey,
+      cacheMod.computeExplainCacheKey({ ...baseKeyPayload, promptVersion: "explain-v4" }),
+      "Old explain-v4 cache keys must never be reused by explain-v5"
     );
     assert.notEqual(
       baseKey,
@@ -695,6 +706,100 @@ async function main() {
     const resNoKeys = await routeMod.POST(makeReq(makeExplainBody(), {}));
     assert.equal(resNoKeys.status, 401);
     assert.equal(((await resNoKeys.json()) as { error?: string }).error, "MISSING_API_KEY");
+
+    // Test 10b: Regenerate (bypassCache: true) overwrites bad cache & clears stale Groq entry on Gemini fallback
+    const regenPayload = makeExplainBody({
+      sourceChunks: [
+        { ...BASE_CHUNKS[0], content: "Unique regen verification note content." },
+        BASE_CHUNKS[1],
+      ],
+      bypassCache: false,
+    });
+    const badJson = JSON.stringify({
+      explanation: "Bad initial answer",
+      analogy: "Old analogy",
+      knownPrereqsUsed: [],
+      missingPrereqsFlagged: [],
+    });
+    const goodGroqJson = JSON.stringify({
+      explanation: "Fixed Groq answer",
+      analogy: "New analogy",
+      knownPrereqsUsed: [],
+      missingPrereqsFlagged: [],
+    });
+    const goodGeminiJson = JSON.stringify({
+      explanation: "Fixed Gemini fallback answer",
+      analogy: "Fallback analogy",
+      knownPrereqsUsed: [],
+      missingPrereqsFlagged: [],
+    });
+
+    // Seed bad answer in Groq cache
+    handlers = {
+      groq: async () => groqSuccessJson(badJson),
+      gemini: async () => geminiSuccessResponse(goodGeminiJson),
+    };
+    const rSeed = await routeMod.POST(
+      makeReq(regenPayload, { "x-user-groq-key": "regen_groq_key", "x-user-api-key": "regen_gem_key" })
+    );
+    assert.equal(rSeed.status, 200);
+    assert.equal(((await rSeed.json()) as ExplainResponse).explanation, "Bad initial answer");
+
+    // Regenerate via Groq -> bypasses cache and overwrites it
+    handlers = {
+      groq: async () => groqSuccessJson(goodGroqJson),
+      gemini: async () => geminiSuccessResponse(goodGeminiJson),
+    };
+    const rRegenGroq = await routeMod.POST(
+      makeReq({ ...regenPayload, bypassCache: true }, { "x-user-groq-key": "regen_groq_key", "x-user-api-key": "regen_gem_key" })
+    );
+    assert.equal(rRegenGroq.status, 200);
+    const rRegenGroqBody = (await rRegenGroq.json()) as ExplainResponse;
+    assert.equal(rRegenGroqBody.cached, false);
+    assert.equal(rRegenGroqBody.explanation, "Fixed Groq answer");
+
+    // Next normal call gets the overwritten answer from cache
+    const rAfterGroq = await routeMod.POST(
+      makeReq(regenPayload, { "x-user-groq-key": "regen_groq_key", "x-user-api-key": "regen_gem_key" })
+    );
+    const rAfterGroqBody = (await rAfterGroq.json()) as ExplainResponse;
+    assert.equal(rAfterGroqBody.cached, true);
+    assert.equal(rAfterGroqBody.explanation, "Fixed Groq answer");
+
+    // Regenerate when Groq rate-limits (429) and Gemini answers -> deletes stale Groq cache entry
+    handlers = {
+      groq: async () => new Response(JSON.stringify({ error: { message: "Rate limit" } }), { status: 429 }),
+      gemini: async () => geminiSuccessResponse(goodGeminiJson),
+    };
+    const rRegenFallback = await routeMod.POST(
+      makeReq({ ...regenPayload, bypassCache: true }, { "x-user-groq-key": "regen_groq_key", "x-user-api-key": "regen_gem_key" })
+    );
+    assert.equal(rRegenFallback.status, 200);
+    const rRegenFallbackBody = (await rRegenFallback.json()) as ExplainResponse;
+    assert.equal(rRegenFallbackBody.provider, "gemini");
+    assert.equal(rRegenFallbackBody.explanation, "Fixed Gemini fallback answer");
+
+    // Once Groq recovers, next normal call must NOT serve the deleted stale Groq cache entry
+    let groqCalledAgain = false;
+    handlers = {
+      groq: async () => {
+        groqCalledAgain = true;
+        return groqSuccessJson(JSON.stringify({
+          explanation: "Fresh Groq after fallback",
+          analogy: "Fresh",
+          knownPrereqsUsed: [],
+          missingPrereqsFlagged: [],
+        }));
+      },
+      gemini: async () => geminiSuccessResponse(goodGeminiJson),
+    };
+    const rAfterFallback = await routeMod.POST(
+      makeReq(regenPayload, { "x-user-groq-key": "regen_groq_key", "x-user-api-key": "regen_gem_key" })
+    );
+    const rAfterFallbackBody = (await rAfterFallback.json()) as ExplainResponse;
+    assert.equal(groqCalledAgain, true, "Stale Groq cache entry must have been deleted on fallback Regenerate");
+    assert.equal(rAfterFallbackBody.cached, false);
+    assert.equal(rAfterFallbackBody.explanation, "Fresh Groq after fallback");
 
     // Test 11: Static source checks (disclaimer, Terms has no chat yet, OCR/extract/merge stay Gemini-only)
     const readingPanelSrc = await fs.readFile(

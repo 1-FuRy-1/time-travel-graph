@@ -126,3 +126,11 @@ export async function saveCachedExplanation(
   cache[cacheKey] = response;
   await storage.writeJson(EXPLAIN_CACHE_KEY, cache);
 }
+
+export async function deleteCachedExplanation(cacheKey: string): Promise<void> {
+  const cache = await storage.readJson<ExplainCacheMap>(EXPLAIN_CACHE_KEY, {});
+  if (cacheKey in cache) {
+    delete cache[cacheKey];
+    await storage.writeJson(EXPLAIN_CACHE_KEY, cache);
+  }
+}

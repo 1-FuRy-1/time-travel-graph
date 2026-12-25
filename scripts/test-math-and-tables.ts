@@ -214,7 +214,7 @@ function testInlineTargetsAndPrompts() {
   assert.ok(visibleTextOfKatex(labelHtml).includes("{0,1}"));
 
   // Prompt versions bumped & forbid backticks for math
-  assert.equal(EXPLANATION_PROMPT_VERSION, "explain-v4");
+  assert.equal(EXPLANATION_PROMPT_VERSION, "explain-v5");
   assert.equal(CHAT_PROMPT_VERSION, "chat-v3");
 
   const dummyNode: ConceptNode = {

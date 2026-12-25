@@ -288,8 +288,8 @@ async function main() {
   }
   assert.equal(STUDY_CHAT_PROMPT, expectedChatLines.join("\n"));
   assert.equal(CHAT_PROMPT_VERSION, "chat-v3");
-  // Explanation prompt remains untouched (except math formatting contract bump to explain-v4)
-  assert.equal(EXPLANATION_PROMPT_VERSION, "explain-v4");
+  // Explanation prompt remains untouched (except math/verification contract bump to explain-v5)
+  assert.equal(EXPLANATION_PROMPT_VERSION, "explain-v5");
   assert.ok(EXPLANATION_TUTOR_PROMPT.includes("two questions to check understanding."));
   // Short, direct chat rules replace the 6-part explanation order
   assert.ok(STUDY_CHAT_RULES.includes("under 150 words"));

@@ -11,7 +11,7 @@ import {
 } from "@/config/groq";
 import type { ConceptNode, DocumentChunk, ExternalReference } from "@/types/graph";
 
-export const EXPLANATION_PROMPT_VERSION = "explain-v4";
+export const EXPLANATION_PROMPT_VERSION = "explain-v5";
 
 /**
  * Canonical explanation tutor prompt (verbatim from star-atlas-change-plan.txt Stage 5).
@@ -39,7 +39,7 @@ export const EXPLANATION_OUTPUT_CONTRACT = [
   "- In `analogy`, write 1 to 2 short plain sentences capturing the core mental picture (or state clearly if the notes are too thin).",
   "- Refer to concepts strictly by their clean display titles. Never output internal IDs, hashes, or snake_case identifiers.",
   "- In `knownPrereqsUsed`, list the exact clean titles of KNOWN concepts you built on.",
-  "- Before returning your answer, check your worked example, your common mistake, and both check-your-understanding questions against the exact rules, cases, and variable domains (such as real vs. integer, sign, or bounds) stated in your explanation and in the source notes. Do not invent extra restrictions that the notes do not state, and never contradict your own rules.",
+  "- Before returning your answer, verify every worked example against your own definitions, rules, tables, or formulas: trace every single step from start to finish using the exact rules you wrote (never jump to the intended conclusion), confirm every intermediate result and final outcome matches your stated rules (including checking both valid/accepted and invalid/rejected cases when shown), and fix any discrepancy before answering. Also check your common mistake and both check-your-understanding questions against the exact rules, cases, and variable domains (such as real vs. integer, sign, or bounds) stated in your explanation and in the source notes. Do not invent extra restrictions that the notes do not state, and never contradict your own rules.",
 ].join("\n");
 
 export interface ExplanationPromptParams {
