@@ -49,7 +49,7 @@ function drawRoundedRect(
   ctx.closePath();
 }
 
-function createNoteTexture(spec: NoteSpec): THREE.CanvasTexture {
+function createNoteTexture(spec: NoteSpec, maxAnisotropy = 4): THREE.CanvasTexture {
   const width = 512;
   const height = 680;
   const canvas = document.createElement("canvas");
@@ -239,7 +239,10 @@ function createNoteTexture(spec: NoteSpec): THREE.CanvasTexture {
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 2;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.anisotropy = Math.max(1, Math.min(maxAnisotropy, 8));
   tex.needsUpdate = true;
   return tex;
 }
@@ -269,7 +272,7 @@ function RibbonRig({
   onReady,
   isCompact,
 }: RibbonRigProps) {
-  const { camera, invalidate, size } = useThree();
+  const { camera, gl, invalidate, size } = useThree();
   const count = isCompact ? 12 : 24;
   const meshRefs = useRef<Array<THREE.Mesh | null>>([]);
   const linkGroupRef = useRef<THREE.Group | null>(null);
@@ -303,7 +306,14 @@ function RibbonRig({
   const targetEuler = useMemo(() => new THREE.Euler(), []);
   const tempObj = useMemo(() => new THREE.Object3D(), []);
 
-  const textures = useMemo(() => NOTE_SPECS.map((s) => createNoteTexture(s)), []);
+  const maxAnisotropy = useMemo(
+    () => Math.min(gl.capabilities.getMaxAnisotropy(), 8),
+    [gl]
+  );
+  const textures = useMemo(
+    () => NOTE_SPECS.map((s) => createNoteTexture(s, maxAnisotropy)),
+    [maxAnisotropy]
+  );
   const pageGeo = useMemo(() => new THREE.BoxGeometry(1.76, 2.34, 0.042), []);
 
   // Build ONE lightweight MeshLambertMaterial set per card (replaces 72 PBR MeshStandardMaterials!)
@@ -788,7 +798,7 @@ export const NoteRibbonScene = memo(function NoteRibbonScene({
       >
         <Canvas
           frameloop="demand"
-          dpr={getCanvasDpr(isCompact)}
+          dpr={isCompact ? [1, 2] : getCanvasDpr(false)}
           camera={{ fov: 36, near: 0.2, far: 40, position: [0.2, 0.35, 9.4] }}
           gl={{ antialias: true, alpha: true, powerPreference: "high-performance" }}
         >
