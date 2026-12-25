@@ -11,7 +11,13 @@ import {
   isDriveExpiredErrorMessage,
   type RejectedKeyProvider,
 } from "@/lib/api-key-errors";
-import { downloadJsonFile, DriveApiError, findPdfInFolderByName, uploadPdfToDrive } from "@/lib/drive/client";
+import {
+  clearResumableUploadSession,
+  downloadJsonFile,
+  DriveApiError,
+  findPdfInFolderByName,
+  uploadPdfToDrive,
+} from "@/lib/drive/client";
 import { useDrive } from "@/lib/drive/context";
 import { createGraphBundleInDrive, saveAttachedSliceBundle } from "@/lib/drive/sync";
 import { mergeGraphsInWaves, type CachedMergeWave } from "@/lib/merge-waves";
@@ -22,9 +28,12 @@ import {
   type SlicedPdfPage,
 } from "@/lib/pdf-client";
 import {
+  attachBeforeUnloadGuard,
+  formatBytesMb,
   getDefaultPageRange,
   postJsonWithRetry,
   savePreparedGraphToDrive,
+  shouldWarnBeforeUnload,
   validatePageRangeInputs,
   type PreparedDriveSave,
 } from "@/lib/upload-helpers";
@@ -140,8 +149,32 @@ export function PdfIngestModal({
   const [keyRejectedProvider, setKeyRejectedProvider] = useState<RejectedKeyProvider | null>(null);
   const [hasResumableState, setHasResumableState] = useState(false);
   const [hasPreparedSave, setHasPreparedSave] = useState(false);
+  const [interruptedUploadBytes, setInterruptedUploadBytes] = useState(0);
   const [driveExpiredInModal, setDriveExpiredInModal] = useState(false);
   const [reconnectingDrive, setReconnectingDrive] = useState(false);
+
+  const hasInterruptedDriveUpload = interruptedUploadBytes > 0;
+  const shouldProtectTab = shouldWarnBeforeUnload({
+    running,
+    hasInterruptedDriveUpload,
+  });
+
+  // Warn before closing/reloading while any ingest/upload step runs or while an interrupted Drive
+  // PDF upload is waiting to resume/reconnect. Removed cleanly on finish, discard, or unmount.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    return attachBeforeUnloadGuard(window, shouldProtectTab);
+  }, [shouldProtectTab]);
+
+  // Discard any in-memory resumable session URL when the modal closes/unmounts
+  useEffect(() => {
+    return () => {
+      const key = resumeRef.current?.preparedSave?.resumableUploadSession?.uploadKey;
+      if (key) {
+        clearResumableUploadSession(key);
+      }
+    };
+  }, []);
 
   const resumeRef = useRef<ResumeState | null>(null);
   const submittingRef = useRef(false);
@@ -180,8 +213,11 @@ export function PdfIngestModal({
     if (running || submittingRef.current) return;
     setError(null);
     setKeyRejectedProvider(null);
+    const prevKey = resumeRef.current?.preparedSave?.resumableUploadSession?.uploadKey;
+    if (prevKey) clearResumableUploadSession(prevKey);
     setHasResumableState(false);
     setHasPreparedSave(false);
+    setInterruptedUploadBytes(0);
     resumeRef.current = null;
     setFile(selected);
     setTotalPages(0);
@@ -247,6 +283,9 @@ export function PdfIngestModal({
 
     const runKey = `${file.name}:${file.size}:${file.lastModified}:${startPage}-${endPage}:${forceOcr}`;
     if (!resumeRef.current || resumeRef.current.runKey !== runKey) {
+      const prevKey = resumeRef.current?.preparedSave?.resumableUploadSession?.uploadKey;
+      if (prevKey) clearResumableUploadSession(prevKey);
+      setInterruptedUploadBytes(0);
       resumeRef.current = {
         runKey,
         extractedPages: new Map<number, SlicedPdfPage>(),
@@ -499,12 +538,16 @@ export function PdfIngestModal({
       resumeRef.current = null;
       setHasResumableState(false);
       setHasPreparedSave(false);
+      setInterruptedUploadBytes(0);
       setKeyRejectedProvider(null);
       setDriveExpiredInModal(false);
       setProgressPct(100);
       onSuccess(saved.graphId);
     } catch (err) {
       setSyncStatus("error");
+      const activeSession = resumeRef.current?.preparedSave?.resumableUploadSession ?? null;
+      setInterruptedUploadBytes(activeSession ? activeSession.bytesUploaded || 1 : 0);
+
       if (err instanceof ApiKeyRejectedError) {
         if (err.provider === "gemini") {
           markGeminiKeyRejected(err.message);
@@ -513,10 +556,16 @@ export function PdfIngestModal({
         setError(err.message);
       } else if (err instanceof DriveApiError && err.code === "TOKEN_EXPIRED") {
         setDriveExpiredInModal(true);
+        const uploadedLabel =
+          activeSession && activeSession.totalBytes > 0
+            ? ` at ${formatBytesMb(activeSession.bytesUploaded)} / ${formatBytesMb(activeSession.totalBytes)}`
+            : "";
         setError(
-          resumeRef.current?.preparedSave
-            ? "Google Drive session expired. Your finished work is safe in memory — reconnect Drive, then click Resume to save without calling the AI again."
-            : "Google Drive session expired. Your progress is safe in memory — reconnect Drive, then click Resume to continue."
+          activeSession
+            ? `Google Drive session expired${uploadedLabel}. Your extraction, merge, and upload progress are safe in memory — reconnect Drive, then click Resume to continue uploading from where it stopped.`
+            : resumeRef.current?.preparedSave
+              ? "Google Drive session expired. Your finished work is safe in memory — reconnect Drive, then click Resume to save without calling the AI again."
+              : "Google Drive session expired. Your progress is safe in memory — reconnect Drive, then click Resume to continue."
         );
       } else {
         const msg = err instanceof Error ? err.message : "Failed to process PDF.";
@@ -721,6 +770,9 @@ export function PdfIngestModal({
                       setPageRangeError(null);
                       setHasResumableState(false);
                       setHasPreparedSave(false);
+                      setInterruptedUploadBytes(0);
+                      const prevKey = resumeRef.current?.preparedSave?.resumableUploadSession?.uploadKey;
+                      if (prevKey) clearResumableUploadSession(prevKey);
                       resumeRef.current = null;
                     }}
                     onBlur={() => {
@@ -761,6 +813,9 @@ export function PdfIngestModal({
                       setPageRangeError(null);
                       setHasResumableState(false);
                       setHasPreparedSave(false);
+                      setInterruptedUploadBytes(0);
+                      const prevKey = resumeRef.current?.preparedSave?.resumableUploadSession?.uploadKey;
+                      if (prevKey) clearResumableUploadSession(prevKey);
                       resumeRef.current = null;
                     }}
                     onBlur={() => {
@@ -812,6 +867,9 @@ export function PdfIngestModal({
                     setForceOcr(e.target.checked);
                     setHasResumableState(false);
                     setHasPreparedSave(false);
+                    setInterruptedUploadBytes(0);
+                    const prevKey = resumeRef.current?.preparedSave?.resumableUploadSession?.uploadKey;
+                    if (prevKey) clearResumableUploadSession(prevKey);
                     resumeRef.current = null;
                   }}
                   className="disabled:cursor-not-allowed"
@@ -879,8 +937,9 @@ export function PdfIngestModal({
                 color: SAGE_PALETTE.ink,
               }}
             >
-              Your PDF extraction and merge are finished. Click Resume to save to Google Drive
-              without calling the AI again.
+              {hasInterruptedDriveUpload && file
+                ? `PDF upload paused at ${formatBytesMb(resumeRef.current?.preparedSave?.resumableUploadSession?.bytesUploaded ?? 0)} / ${formatBytesMb(file.size)}. Click Resume to continue uploading from where it stopped without calling the AI again.`
+                : "Your PDF extraction and merge are finished. Click Resume to save to Google Drive without calling the AI again."}
             </div>
           )}
 
@@ -926,7 +985,16 @@ export function PdfIngestModal({
                 {running
                   ? "Working..."
                   : hasPreparedSave
-                    ? "Resume (save to Drive)"
+                    ? hasInterruptedDriveUpload && file && file.size > 0
+                      ? `Resume PDF upload (${Math.min(
+                          99,
+                          Math.round(
+                            ((resumeRef.current?.preparedSave?.resumableUploadSession?.bytesUploaded ?? 0) /
+                              file.size) *
+                              100
+                          )
+                        )}%)`
+                      : "Resume (save to Drive)"
                     : hasResumableState && (completedChunkCount > 0 || error)
                       ? completedChunkCount > 0
                         ? `Resume (after chunk ${completedChunkCount})`

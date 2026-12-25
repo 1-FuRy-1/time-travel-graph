@@ -4,6 +4,10 @@ import {
   formatKeyRejectedMessage,
 } from "@/lib/api-key-errors";
 import type {
+  ResumablePdfUploadSession,
+  UploadPdfProgressInfo,
+} from "@/lib/drive/client";
+import type {
   DriveGraphFile,
   DriveIndex,
   DriveIndexGraphEntry,
@@ -23,6 +27,42 @@ export interface PreparedDriveSave {
   targetPdfFolderId: string;
   pinnedSubjectFolderId?: string;
   uploadedPdf: { id: string } | null;
+  resumableUploadSession?: ResumablePdfUploadSession | null;
+}
+
+/**
+ * Returns true when closing or reloading the tab would lose active or interrupted upload progress.
+ */
+export function shouldWarnBeforeUnload(state: {
+  running: boolean;
+  hasInterruptedDriveUpload: boolean;
+}): boolean {
+  return state.running || state.hasInterruptedDriveUpload;
+}
+
+/**
+ * Attaches a `beforeunload` warning listener when `active` is true and returns a cleanup function
+ * that removes it. Safe for unit testing with minimal window stubs.
+ */
+export function attachBeforeUnloadGuard(
+  target: Pick<Window, "addEventListener" | "removeEventListener">,
+  active: boolean
+): () => void {
+  if (!active) {
+    return () => {};
+  }
+  const handler = (event: BeforeUnloadEvent) => {
+    event.preventDefault();
+    event.returnValue = "";
+  };
+  target.addEventListener("beforeunload", handler);
+  return () => {
+    target.removeEventListener("beforeunload", handler);
+  };
+}
+
+export function formatBytesMb(bytes: number): string {
+  return `${(Math.max(0, bytes) / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 async function sleep(ms: number): Promise<void> {
@@ -211,7 +251,10 @@ export interface SavePreparedGraphDeps {
     folderId: string;
     graphId: string;
     sourceId: string;
-    onProgress?: (percent: number) => void;
+    onProgress?: (percent: number, info?: UploadPdfProgressInfo) => void;
+    resumableSession?: ResumablePdfUploadSession | null;
+    onResumableSessionChange?: (session: ResumablePdfUploadSession | null) => void;
+    onFindExistingPdf?: () => Promise<{ id: string } | null>;
   }) => Promise<{ id: string }>;
   createGraphBundleInDrive: (params: {
     folderId: string;
@@ -268,11 +311,26 @@ export async function savePreparedGraphToDrive(params: {
 
   let uploadedPdf = prepared.uploadedPdf;
   if (!uploadedPdf) {
-    onStatus?.("Saving source PDF in your Drive folder...");
-    onProgress?.(88);
-    const existingPdf = await deps.runWithDriveErrorHandling(() =>
-      deps.findPdfInFolderByName(prepared.targetPdfFolderId, file.name)
+    const activeSession = prepared.resumableUploadSession ?? null;
+    onStatus?.(
+      activeSession && activeSession.bytesUploaded > 0
+        ? `Resuming PDF upload in Drive (${formatBytesMb(activeSession.bytesUploaded)} / ${formatBytesMb(file.size)})...`
+        : "Saving source PDF in your Drive folder..."
     );
+    onProgress?.(
+      activeSession && file.size > 0
+        ? Math.round(88 + Math.min(99, (activeSession.bytesUploaded / file.size) * 100) * 0.06)
+        : 88
+    );
+
+    const findExisting = () =>
+      deps.runWithDriveErrorHandling(() =>
+        deps.findPdfInFolderByName(prepared.targetPdfFolderId, file.name)
+      );
+
+    // If a resumable session URI is already saved, probe & resume it directly before checking
+    // folder listings; duplicate-PDF check still runs if no session exists or if Drive returns 404/410.
+    const existingPdf = activeSession ? null : await findExisting();
     uploadedPdf =
       existingPdf ??
       (await deps.runWithDriveErrorHandling(() =>
@@ -281,11 +339,23 @@ export async function savePreparedGraphToDrive(params: {
           folderId: prepared.targetPdfFolderId,
           graphId: prepared.graphId,
           sourceId: prepared.primarySourceId,
-          onProgress: (uploadPct) => {
+          resumableSession: activeSession,
+          onResumableSessionChange: (nextSession) => {
+            prepared.resumableUploadSession = nextSession;
+          },
+          onFindExistingPdf: findExisting,
+          onProgress: (uploadPct, info) => {
+            if (info && info.totalBytes > 0) {
+              const verb = info.resuming ? "Resuming PDF upload in Drive" : "Uploading PDF to Drive";
+              onStatus?.(
+                `${verb} (${formatBytesMb(info.bytesUploaded)} / ${formatBytesMb(info.totalBytes)})...`
+              );
+            }
             onProgress?.(Math.round(88 + uploadPct * 0.06));
           },
         })
       ));
+    prepared.resumableUploadSession = null;
     prepared.uploadedPdf = { id: uploadedPdf.id };
   }
 

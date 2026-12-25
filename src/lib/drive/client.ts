@@ -586,23 +586,160 @@ export async function downloadJsonFile<T>(fileId: string, schema: z.ZodSchema<T>
   return validated.data;
 }
 
+export const DRIVE_RESUMABLE_CHUNK_SIZE_BYTES = 2 * 1024 * 1024; // 2 MiB (multiple of 256 KiB per Drive spec)
+
+export interface ResumablePdfUploadSession {
+  uploadKey: string;
+  sessionUrl: string;
+  totalBytes: number;
+  bytesUploaded: number;
+}
+
+export interface UploadPdfProgressInfo {
+  percent: number;
+  bytesUploaded: number;
+  totalBytes: number;
+  resuming: boolean;
+}
+
+const activeResumableSessions = new Map<string, ResumablePdfUploadSession>();
+
+/** Builds a token-free key for matching an interrupted resumable PDF upload session. */
+export function makeResumableUploadKey(
+  file: Pick<File, "name" | "size" | "lastModified">,
+  folderId: string
+): string {
+  return `${file.name}:${file.size}:${file.lastModified}:${folderId}`;
+}
+
+/**
+ * Parses Google Drive's `Range` response header (e.g. `bytes=0-4194303`) into the next byte offset
+ * to send. Returns `0` when absent or invalid, and clamps to `[0, totalBytes]`.
+ */
+export function parseDriveRangeNextOffset(rangeHeader: string | null, totalBytes: number): number {
+  if (!rangeHeader || totalBytes <= 0) return 0;
+  const match = rangeHeader.trim().match(/^bytes\s*=\s*0-(\d+)$/i);
+  if (!match) return 0;
+  const lastByte = Number(match[1]);
+  if (!Number.isSafeInteger(lastByte) || lastByte < 0) return 0;
+  return Math.min(totalBytes, lastByte + 1);
+}
+
+export function getResumableUploadSession(uploadKey: string): ResumablePdfUploadSession | null {
+  return activeResumableSessions.get(uploadKey) ?? null;
+}
+
+export function clearResumableUploadSession(uploadKey?: string): void {
+  if (uploadKey) {
+    activeResumableSessions.delete(uploadKey);
+  } else {
+    activeResumableSessions.clear();
+  }
+}
+
+export type ResumableProbeResult =
+  | { status: "completed"; file: DriveFileMeta }
+  | { status: "incomplete"; nextOffset: number }
+  | { status: "expired" };
+
+/**
+ * Probes an active Google Drive resumable upload session URI using
+ * `PUT` with `Content-Range: bytes *\/<totalBytes>` and the current valid access token.
+ */
+export async function probeResumableUploadSession(
+  sessionUrl: string,
+  totalBytes: number,
+  token: string
+): Promise<ResumableProbeResult> {
+  let probeRes: Response;
+  try {
+    probeRes = await fetch(sessionUrl, {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Range": `bytes */${totalBytes}`,
+      },
+    });
+  } catch (err) {
+    throw new DriveApiError(
+      "NETWORK_ERROR",
+      err instanceof Error ? `Network error while resuming PDF upload: ${err.message}` : "Network error while resuming PDF upload."
+    );
+  }
+
+  if (probeRes.status === 401) {
+    onTokenExpiredHandler?.();
+    throw new DriveApiError(
+      "TOKEN_EXPIRED",
+      "Your Google Drive session expired during upload. Reconnect Drive to continue from where it stopped.",
+      401
+    );
+  }
+
+  if (probeRes.status === 200 || probeRes.status === 201) {
+    return { status: "completed", file: (await probeRes.json()) as DriveFileMeta };
+  }
+
+  if (probeRes.status === 308) {
+    return {
+      status: "incomplete",
+      nextOffset: parseDriveRangeNextOffset(probeRes.headers.get("Range"), totalBytes),
+    };
+  }
+
+  if (probeRes.status === 404 || probeRes.status === 410) {
+    return { status: "expired" };
+  }
+
+  const { reason, message } = await parseGoogleErrorReason(probeRes);
+  if (reason === "storageQuotaExceeded") {
+    throw new DriveApiError(
+      "STORAGE_QUOTA_EXCEEDED",
+      "Your Google Drive storage is full. Free up space and try again.",
+      403
+    );
+  }
+  throw new DriveApiError(
+    "UNKNOWN",
+    message || "Could not check resumable PDF upload status.",
+    probeRes.status
+  );
+}
+
 /**
  * Uploads a source PDF directly from browser to Google Drive.
- * Uses multipart upload for files <= 5 MB and Drive resumable upload for files > 5 MB.
+ * Uses multipart upload for files <= 5 MB and chunked Drive resumable upload for files > 5 MB.
+ * Resumes interrupted sessions via `PUT Content-Range: bytes *\/<totalBytes>` using the current
+ * access token, and cleanly recovers from `404`/`410` expired session URIs.
  */
 export async function uploadPdfToDrive(params: {
   file: File;
   folderId: string;
   graphId: string;
   sourceId: string;
-  onProgress?: (percent: number) => void;
+  onProgress?: (percent: number, info?: UploadPdfProgressInfo) => void;
+  resumableSession?: ResumablePdfUploadSession | null;
+  onResumableSessionChange?: (session: ResumablePdfUploadSession | null) => void;
+  onFindExistingPdf?: () => Promise<{ id: string } | null>;
+  chunkSizeBytes?: number;
+  resumableThresholdBytes?: number;
 }): Promise<DriveFileMeta> {
-  const { file, folderId, graphId, sourceId, onProgress } = params;
+  const {
+    file,
+    folderId,
+    graphId,
+    sourceId,
+    onProgress,
+    onResumableSessionChange,
+    onFindExistingPdf,
+  } = params;
   assertValidFolderId(folderId);
+
+  const mimeType = file.type || "application/pdf";
   const metadata = {
     name: file.name,
     parents: [folderId],
-    mimeType: file.type || "application/pdf",
+    mimeType,
     appProperties: {
       app: DRIVE_APP_ID_PROPERTY,
       role: "source-pdf",
@@ -611,8 +748,9 @@ export async function uploadPdfToDrive(params: {
     },
   };
 
-  if (file.size <= UPLOAD_LIMITS.DRIVE_RESUMABLE_UPLOAD_THRESHOLD_BYTES) {
-    const { body, boundary } = buildMultipartBody(metadata, file, file.type || "application/pdf");
+  const threshold = params.resumableThresholdBytes ?? UPLOAD_LIMITS.DRIVE_RESUMABLE_UPLOAD_THRESHOLD_BYTES;
+  if (file.size <= threshold) {
+    const { body, boundary } = buildMultipartBody(metadata, file, mimeType);
     const res = await driveFetch(
       `${DRIVE_UPLOAD_BASE}/files?uploadType=multipart&fields=id,name,mimeType,appProperties`,
       {
@@ -621,90 +759,223 @@ export async function uploadPdfToDrive(params: {
         body,
       }
     );
-    onProgress?.(100);
+    onProgress?.(100, {
+      percent: 100,
+      bytesUploaded: file.size,
+      totalBytes: file.size,
+      resuming: false,
+    });
     return (await res.json()) as DriveFileMeta;
   }
 
-  // Resumable upload session for PDFs > 5 MB
-  const initRes = await driveFetch(
-    `${DRIVE_UPLOAD_BASE}/files?uploadType=resumable&fields=id,name,mimeType,appProperties`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json; charset=UTF-8",
-        "X-Upload-Content-Type": file.type || "application/pdf",
-        "X-Upload-Content-Length": String(file.size),
-      },
-      body: JSON.stringify(metadata),
+  const uploadKey = makeResumableUploadKey(file, folderId);
+  const saveSession = (next: ResumablePdfUploadSession | null) => {
+    if (next) {
+      activeResumableSessions.set(uploadKey, next);
+    } else {
+      activeResumableSessions.delete(uploadKey);
     }
-  );
+    onResumableSessionChange?.(next);
+  };
 
-  const sessionUrl = initRes.headers.get("Location");
-  if (!sessionUrl) {
-    throw new DriveApiError("UNKNOWN", "Drive did not return a resumable upload session URL.");
+  const requireValidToken = (): string => {
+    const token = getMemoryAccessToken();
+    if (!token || isMemoryTokenExpired()) {
+      onTokenExpiredHandler?.();
+      throw new DriveApiError(
+        "TOKEN_EXPIRED",
+        "Your Google Drive session expired during upload. Reconnect Drive to continue from where it stopped.",
+        401
+      );
+    }
+    return token;
+  };
+
+  const startFreshSession = async (): Promise<ResumablePdfUploadSession> => {
+    const initRes = await driveFetch(
+      `${DRIVE_UPLOAD_BASE}/files?uploadType=resumable&fields=id,name,mimeType,appProperties`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json; charset=UTF-8",
+          "X-Upload-Content-Type": mimeType,
+          "X-Upload-Content-Length": String(file.size),
+        },
+        body: JSON.stringify(metadata),
+      }
+    );
+
+    const freshUrl = initRes.headers.get("Location");
+    if (!freshUrl) {
+      throw new DriveApiError("UNKNOWN", "Drive did not return a resumable upload session URL.");
+    }
+
+    const session: ResumablePdfUploadSession = {
+      uploadKey,
+      sessionUrl: freshUrl,
+      totalBytes: file.size,
+      bytesUploaded: 0,
+    };
+    saveSession(session);
+    return session;
+  };
+
+  const existingCandidate =
+    params.resumableSession &&
+    params.resumableSession.uploadKey === uploadKey &&
+    params.resumableSession.totalBytes === file.size
+      ? params.resumableSession
+      : activeResumableSessions.get(uploadKey) ?? null;
+
+  let session: ResumablePdfUploadSession | null = existingCandidate;
+  let offset = 0;
+  let resuming = false;
+
+  if (session) {
+    const token = requireValidToken();
+    const probe = await probeResumableUploadSession(session.sessionUrl, file.size, token);
+    if (probe.status === "completed") {
+      saveSession(null);
+      onProgress?.(100, {
+        percent: 100,
+        bytesUploaded: file.size,
+        totalBytes: file.size,
+        resuming: true,
+      });
+      return probe.file;
+    }
+
+    if (probe.status === "incomplete") {
+      offset = probe.nextOffset;
+      resuming = offset > 0;
+      session = {
+        ...session,
+        bytesUploaded: offset,
+      };
+      saveSession(session);
+      const pct = Math.min(99, Math.round((offset / file.size) * 100));
+      onProgress?.(pct, {
+        percent: pct,
+        bytesUploaded: offset,
+        totalBytes: file.size,
+        resuming: true,
+      });
+    } else {
+      // 404 / 410: expired or invalid session URI -> clear stale session, check duplicates, start fresh
+      saveSession(null);
+      session = null;
+      if (onFindExistingPdf) {
+        const duplicate = await onFindExistingPdf();
+        if (duplicate) {
+          onProgress?.(100, {
+            percent: 100,
+            bytesUploaded: file.size,
+            totalBytes: file.size,
+            resuming: false,
+          });
+          return { id: duplicate.id, name: file.name, mimeType };
+        }
+      }
+    }
   }
 
-  const chunkSize = 2 * 1024 * 1024; // 2 MB chunks (multiple of 256 KB per Drive spec)
-  let offset = 0;
+  if (!session) {
+    session = await startFreshSession();
+  }
+
+  const rawChunkSize = params.chunkSizeBytes ?? DRIVE_RESUMABLE_CHUNK_SIZE_BYTES;
+  const chunkSize = Math.max(256 * 1024, Math.floor(rawChunkSize / (256 * 1024)) * 256 * 1024);
 
   while (offset < file.size) {
     const end = Math.min(offset + chunkSize, file.size);
     const chunk = file.slice(offset, end);
     const isFinalChunk = end >= file.size;
 
-    const token = getMemoryAccessToken();
-    if (!token || isMemoryTokenExpired()) {
-      onTokenExpiredHandler?.();
+    const token = requireValidToken();
+
+    let chunkRes: Response;
+    try {
+      chunkRes = await fetch(session.sessionUrl, {
+        method: "PUT",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": mimeType,
+          "Content-Range": `bytes ${offset}-${end - 1}/${file.size}`,
+        },
+        body: chunk,
+      });
+    } catch (err) {
+      saveSession({ ...session, bytesUploaded: offset });
       throw new DriveApiError(
-        "TOKEN_EXPIRED",
-        "Your Google Drive session expired during upload. Click Reconnect Drive and retry.",
-        401
+        "NETWORK_ERROR",
+        err instanceof Error
+          ? `PDF upload interrupted: ${err.message}. Click Resume to continue from ${(offset / (1024 * 1024)).toFixed(1)} MB.`
+          : "PDF upload interrupted. Click Resume to continue from where it stopped."
       );
     }
-
-    const chunkRes = await fetch(sessionUrl, {
-      method: "PUT",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": file.type || "application/pdf",
-        "Content-Range": `bytes ${offset}-${end - 1}/${file.size}`,
-      },
-      body: chunk,
-    });
 
     if (chunkRes.status === 401) {
+      saveSession({ ...session, bytesUploaded: offset });
       onTokenExpiredHandler?.();
       throw new DriveApiError(
         "TOKEN_EXPIRED",
-        "Your Google Drive session expired during upload. Click Reconnect Drive and retry.",
+        `Your Google Drive session expired at ${(offset / (1024 * 1024)).toFixed(1)} / ${(file.size / (1024 * 1024)).toFixed(1)} MB. Reconnect Drive to resume without restarting.`,
         401
       );
     }
 
-    if (isFinalChunk) {
-      if (!chunkRes.ok) {
-        const { reason, message } = await parseGoogleErrorReason(chunkRes);
-        if (reason === "storageQuotaExceeded") {
-          throw new DriveApiError(
-            "STORAGE_QUOTA_EXCEEDED",
-            "Your Google Drive storage is full. Free up space and try again.",
-            403
-          );
-        }
-        throw new DriveApiError("UNKNOWN", message || "Failed to finish PDF upload.", chunkRes.status);
-      }
-      onProgress?.(100);
+    if (chunkRes.status === 404 || chunkRes.status === 410) {
+      saveSession(null);
+      throw new DriveApiError(
+        "UNKNOWN",
+        "The Google Drive upload session expired. Click Resume to restart the PDF upload safely.",
+        chunkRes.status
+      );
+    }
+
+    if (chunkRes.status === 200 || chunkRes.status === 201) {
+      saveSession(null);
+      onProgress?.(100, {
+        percent: 100,
+        bytesUploaded: file.size,
+        totalBytes: file.size,
+        resuming,
+      });
       return (await chunkRes.json()) as DriveFileMeta;
     }
 
     // 308 Resume Incomplete is the expected response for intermediate chunks
-    if (chunkRes.status !== 308 && !chunkRes.ok) {
-      const { message } = await parseGoogleErrorReason(chunkRes);
-      throw new DriveApiError("UNKNOWN", message || "Resumable PDF upload failed.", chunkRes.status);
+    if (chunkRes.status === 308) {
+      const parsedNext = parseDriveRangeNextOffset(chunkRes.headers.get("Range"), file.size);
+      const nextOffset = parsedNext > 0 ? parsedNext : end;
+      offset = nextOffset;
+      session = { ...session, bytesUploaded: offset };
+      saveSession(session);
+      const pct = Math.min(99, Math.round((offset / file.size) * 100));
+      onProgress?.(pct, {
+        percent: pct,
+        bytesUploaded: offset,
+        totalBytes: file.size,
+        resuming,
+      });
+      continue;
     }
 
-    offset = end;
-    onProgress?.(Math.round((offset / file.size) * 100));
+    // Final chunk or unexpected error: keep session saved so Retry can probe Drive's confirmed offset
+    saveSession({ ...session, bytesUploaded: offset });
+    const { reason, message } = await parseGoogleErrorReason(chunkRes);
+    if (reason === "storageQuotaExceeded") {
+      throw new DriveApiError(
+        "STORAGE_QUOTA_EXCEEDED",
+        "Your Google Drive storage is full. Free up space and try again.",
+        403
+      );
+    }
+    throw new DriveApiError(
+      "UNKNOWN",
+      message || (isFinalChunk ? "Failed to finish PDF upload." : "Resumable PDF upload failed."),
+      chunkRes.status
+    );
   }
 
   throw new DriveApiError("UNKNOWN", "PDF upload ended unexpectedly.");
