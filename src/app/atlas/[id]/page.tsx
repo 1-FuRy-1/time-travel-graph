@@ -6,6 +6,13 @@ import { useParams, useRouter } from "next/navigation";
 import { AlertTriangle, Loader2, RefreshCw } from "lucide-react";
 import { AtlasViewer } from "@/components/atlas/AtlasViewer";
 import { GeminiKeyModal, ReconnectDriveBanner } from "@/components/drive/DriveGate";
+import {
+  ApiKeyRejectedError,
+  detectRejectedKeyProvider,
+  formatKeyRejectedMessage,
+  shouldClearErrorOnKeyUpdate,
+  type RejectedKeyProvider,
+} from "@/lib/api-key-errors";
 import { saveReturnRoute } from "@/lib/drive/auth";
 import { getAncestorIds } from "@/lib/graph";
 import { getUnderstoodCount, getUnderstoodNodeIds, mergeChatsFiles } from "@/lib/drive-merge";
@@ -63,9 +70,13 @@ function AtlasByIdInner() {
     driveIndex,
     geminiApiKey,
     groqApiKey,
+    geminiKeyVersion,
+    groqKeyVersion,
     syncStatus,
     reconnectDrive,
     openKeyModal,
+    markGeminiKeyRejected,
+    markGroqKeyRejected,
     updateLocalIndex,
     saveIndexUpdate,
     setSyncStatus,
@@ -95,6 +106,9 @@ function AtlasByIdInner() {
   const [chatsCorrupt, setChatsCorrupt] = useState(false);
   const [chatPendingByConcept, setChatPendingByConcept] = useState<Record<string, boolean>>({});
   const [chatErrorByConcept, setChatErrorByConcept] = useState<Record<string, string | null>>({});
+  const [chatErrorProviderByConcept, setChatErrorProviderByConcept] = useState<
+    Record<string, RejectedKeyProvider | null>
+  >({});
   const [chatSaveFailedByConcept, setChatSaveFailedByConcept] = useState<Record<string, boolean>>({});
   const [chatSavingByConcept, setChatSavingByConcept] = useState<Record<string, boolean>>({});
   const [warnings, setWarnings] = useState<string[]>([]);
@@ -105,6 +119,52 @@ function AtlasByIdInner() {
   const chatSaveChainsRef = useRef<Map<string, Promise<void>>>(new Map());
   const pendingChatSnapshotsRef = useRef<Map<string, DriveChatsFile>>(new Map());
   const lastChatTsRef = useRef(0);
+  const lastSeenGeminiKeyVersionRef = useRef(geminiKeyVersion);
+  const lastSeenGroqKeyVersionRef = useRef(groqKeyVersion);
+  const chatErrorProviderRef = useRef<Record<string, RejectedKeyProvider | null>>({});
+  chatErrorProviderRef.current = chatErrorProviderByConcept;
+
+  // Clear old chat errors immediately when the matching key is updated without requiring reload
+  useEffect(() => {
+    const geminiUpdated = geminiKeyVersion !== lastSeenGeminiKeyVersionRef.current;
+    const groqUpdated = groqKeyVersion !== lastSeenGroqKeyVersionRef.current;
+    if (!geminiUpdated && !groqUpdated) return;
+    lastSeenGeminiKeyVersionRef.current = geminiKeyVersion;
+    lastSeenGroqKeyVersionRef.current = groqKeyVersion;
+
+    const updatedProviders: Array<"gemini" | "groq"> = [];
+    if (geminiUpdated) updatedProviders.push("gemini");
+    if (groqUpdated) updatedProviders.push("groq");
+
+    setChatErrorByConcept((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const [conceptId, errMsg] of Object.entries(prev)) {
+        if (!errMsg) continue;
+        const errProvider = chatErrorProviderRef.current[conceptId] ?? null;
+        if (updatedProviders.some((u) => shouldClearErrorOnKeyUpdate(errProvider, errMsg, u))) {
+          next[conceptId] = null;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+    setChatErrorProviderByConcept((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const [conceptId, errProvider] of Object.entries(prev)) {
+        if (!errProvider) continue;
+        if (
+          errProvider === "both" ||
+          updatedProviders.includes(errProvider)
+        ) {
+          next[conceptId] = null;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [geminiKeyVersion, groqKeyVersion]);
 
   const progressQueueRef = useRef<ReturnType<typeof createProgressQueue> | null>(null);
   const progressGraphIdRef = useRef<string | null>(null);
@@ -177,6 +237,7 @@ function AtlasByIdInner() {
         setChatsCorrupt(bundle.chatsCorrupt);
         setChatPendingByConcept({});
         setChatErrorByConcept({});
+        setChatErrorProviderByConcept({});
         setChatSaveFailedByConcept({});
         setChatSavingByConcept({});
         setWarnings(bundle.warnings.map((w) => w.message));
@@ -370,7 +431,29 @@ function AtlasByIdInner() {
       });
 
       if (!res.ok) {
-        const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+        const errBody = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          code?: string;
+          provider?: string;
+        };
+        const rejected = detectRejectedKeyProvider({
+          status: res.status,
+          code: errBody.code,
+          error: errBody.error,
+          provider: errBody.provider,
+        });
+        if (rejected) {
+          const msg = errBody.error?.trim() && rejected !== "both"
+            ? errBody.error
+            : formatKeyRejectedMessage(rejected);
+          if (rejected === "gemini") markGeminiKeyRejected(msg);
+          else if (rejected === "groq") markGroqKeyRejected(msg);
+          else {
+            markGeminiKeyRejected(formatKeyRejectedMessage("gemini"));
+            markGroqKeyRejected(formatKeyRejectedMessage("groq"));
+          }
+          throw new ApiKeyRejectedError(rejected, res.status, errBody.code ?? "", msg);
+        }
         throw new Error(errBody.error || `Explain request failed (${res.status})`);
       }
 
@@ -409,6 +492,8 @@ function AtlasByIdInner() {
       geminiApiKey,
       groqApiKey,
       graphFile,
+      markGeminiKeyRejected,
+      markGroqKeyRejected,
       markSyncedNow,
       openKeyModal,
       runWithDriveErrorHandling,
@@ -562,6 +647,7 @@ function AtlasByIdInner() {
 
       setChatPendingByConcept((prev) => ({ ...prev, [conceptId]: true }));
       setChatErrorByConcept((prev) => ({ ...prev, [conceptId]: null }));
+      setChatErrorProviderByConcept((prev) => ({ ...prev, [conceptId]: null }));
 
       const userMsg: ChatMessage = {
         id: makeChatMsgId("u"),
@@ -607,7 +693,29 @@ function AtlasByIdInner() {
         });
 
         if (!res.ok) {
-          const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+          const errBody = (await res.json().catch(() => ({}))) as {
+            error?: string;
+            code?: string;
+            provider?: string;
+          };
+          const rejected = detectRejectedKeyProvider({
+            status: res.status,
+            code: errBody.code,
+            error: errBody.error,
+            provider: errBody.provider,
+          });
+          if (rejected) {
+            const msg = errBody.error?.trim() && rejected !== "both"
+              ? errBody.error
+              : formatKeyRejectedMessage(rejected);
+            if (rejected === "gemini") markGeminiKeyRejected(msg);
+            else if (rejected === "groq") markGroqKeyRejected(msg);
+            else {
+              markGeminiKeyRejected(formatKeyRejectedMessage("gemini"));
+              markGroqKeyRejected(formatKeyRejectedMessage("groq"));
+            }
+            throw new ApiKeyRejectedError(rejected, res.status, errBody.code ?? "", msg);
+          }
           throw new Error(errBody.error || `Chat request failed (${res.status})`);
         }
 
@@ -653,6 +761,11 @@ function AtlasByIdInner() {
         return true;
       } catch (err) {
         if (loadedGraphIdRef.current === originGraphId) {
+          if (err instanceof ApiKeyRejectedError) {
+            setChatErrorProviderByConcept((prev) => ({ ...prev, [conceptId]: err.provider }));
+          } else {
+            setChatErrorProviderByConcept((prev) => ({ ...prev, [conceptId]: null }));
+          }
           setChatErrorByConcept((prev) => ({
             ...prev,
             [conceptId]: err instanceof Error ? err.message : "Could not reply right now. Please retry.",
@@ -665,7 +778,17 @@ function AtlasByIdInner() {
         }
       }
     },
-    [enqueueChatSave, folderId, geminiApiKey, graphFile, groqApiKey, openKeyModal, understoodIds]
+    [
+      enqueueChatSave,
+      folderId,
+      geminiApiKey,
+      graphFile,
+      groqApiKey,
+      markGeminiKeyRejected,
+      markGroqKeyRejected,
+      openKeyModal,
+      understoodIds,
+    ]
   );
 
   const handleRetryChatSave = useCallback(
@@ -856,11 +979,14 @@ function AtlasByIdInner() {
         onReconnectDrive={() => void reconnectDrive()}
         hasGeminiKey={Boolean(geminiApiKey)}
         hasGroqKey={Boolean(groqApiKey)}
+        geminiKeyVersion={geminiKeyVersion}
+        groqKeyVersion={groqKeyVersion}
         onOpenKeyModal={openKeyModal}
         onRequestExplain={handleRequestExplain}
         chatMessagesByConcept={chatsFile?.concepts ?? {}}
         chatPendingByConcept={chatPendingByConcept}
         chatErrorByConcept={chatErrorByConcept}
+        chatErrorProviderByConcept={chatErrorProviderByConcept}
         chatSaveFailedByConcept={chatSaveFailedByConcept}
         chatSavingByConcept={chatSavingByConcept}
         chatsCorrupt={chatsCorrupt}

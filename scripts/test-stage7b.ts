@@ -400,7 +400,13 @@ async function main() {
     assert.ok(rollSrc.includes("ArrowUp") && rollSrc.includes("ArrowDown"), "FolderRoll must support keyboard scrolling");
 
     const modalsSrc = await fs.readFile(path.join(cwd, "src", "components", "dashboard", "DashboardModals.tsx"), "utf8");
-    assert.ok(modalsSrc.includes("pinnedSubjectFolderIdRef") && modalsSrc.includes("subjectFolderId: pinnedFolderId"), "PdfIngestModal must pin subjectFolderId");
+    const uploadHelpersSrc = await fs.readFile(path.join(cwd, "src", "lib", "upload-helpers.ts"), "utf8");
+    assert.ok(
+      modalsSrc.includes("pinnedSubjectFolderIdRef") &&
+        modalsSrc.includes("pinnedSubjectFolderId: pinnedFolderId") &&
+        uploadHelpersSrc.includes("subjectFolderId: prepared.pinnedSubjectFolderId"),
+      "PdfIngestModal must pin subjectFolderId"
+    );
     assert.ok(
       modalsSrc.includes("<fieldset") &&
         modalsSrc.includes("disabled={running}") &&

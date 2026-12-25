@@ -4,6 +4,7 @@ import { useMemo } from "react";
 import { Check, Compass, FileText, KeyRound, Loader2, RefreshCw, Sparkles } from "lucide-react";
 import { ConceptChat } from "@/components/panel/ConceptChat";
 import { BracketButton } from "@/components/ui/BracketButton";
+import { detectRejectedKeyFromText, type RejectedKeyProvider } from "@/lib/api-key-errors";
 import { renderInlineMathToHtml, renderMathTextToHtml, sanitizeExplanationText } from "@/lib/math-render";
 import { ATLAS_PALETTE } from "@/styles/atlas-tokens";
 import type { ChatMessage } from "@/types/drive";
@@ -21,11 +22,13 @@ interface ReadingPanelProps {
   explaining?: boolean;
   explainStatus?: string | null;
   explainError?: string | null;
+  explainErrorProvider?: RejectedKeyProvider | null;
   onGenerateExplain?: () => void;
   onOpenKeyModal?: () => void;
   chatMessages?: ChatMessage[];
   chatPending?: boolean;
   chatError?: string | null;
+  chatErrorProvider?: RejectedKeyProvider | null;
   chatSaveFailed?: boolean;
   chatSaving?: boolean;
   chatsCorrupt?: boolean;
@@ -45,11 +48,13 @@ export function ReadingPanel({
   explaining = false,
   explainStatus = null,
   explainError = null,
+  explainErrorProvider = null,
   onGenerateExplain,
   onOpenKeyModal,
   chatMessages = [],
   chatPending = false,
   chatError = null,
+  chatErrorProvider = null,
   chatSaveFailed = false,
   chatSaving = false,
   chatsCorrupt = false,
@@ -73,10 +78,7 @@ export function ReadingPanel({
 
   const canExplain = Boolean(hasGroqKey || hasGeminiKey);
   const isKeyError = Boolean(
-    explainError &&
-      /api[_\s-]?key|missing_api_key|missing_groq_key|groq.*key|invalid.*key|unauthorized|401|403/i.test(
-        explainError
-      )
+    explainError && (explainErrorProvider || detectRejectedKeyFromText(explainError))
   );
 
   const sourceChunks = useMemo(() => {
@@ -203,7 +205,7 @@ export function ReadingPanel({
                   onClick={onOpenKeyModal}
                   className="cursor-pointer font-semibold underline"
                 >
-                  Update key
+                  Update API keys
                 </button>
               )}
               {onGenerateExplain && (
@@ -384,7 +386,7 @@ export function ReadingPanel({
                 ) : isKeyError ? (
                   <>
                     <KeyRound className="h-4 w-4" />
-                    Update API Keys
+                    Update API keys
                   </>
                 ) : explainError && canExplain ? (
                   <>
@@ -453,6 +455,7 @@ export function ReadingPanel({
             messages={chatMessages}
             pending={chatPending}
             error={chatError}
+            errorProvider={chatErrorProvider}
             saveFailed={chatSaveFailed}
             saving={chatSaving}
             chatsCorrupt={chatsCorrupt}

@@ -14,7 +14,10 @@ export const maxDuration = 60;
 export async function POST(req: NextRequest) {
   const userApiKey = getRequiredUserApiKey(req);
   if (!userApiKey) {
-    return NextResponse.json({ error: "MISSING_API_KEY" }, { status: 401 });
+    return NextResponse.json(
+      { code: "MISSING_API_KEY", provider: "gemini", error: "MISSING_API_KEY" },
+      { status: 401 }
+    );
   }
 
   const rate = checkBurstRateLimit(req, "ocr");
@@ -129,12 +132,16 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ pages }, { status: 200 });
   } catch (error) {
     if (error instanceof MissingApiKeyError) {
-      return NextResponse.json({ error: "MISSING_API_KEY" }, { status: 401 });
+      return NextResponse.json(
+        { code: "MISSING_API_KEY", provider: "gemini", error: "MISSING_API_KEY" },
+        { status: 401 }
+      );
     }
     if (error instanceof GeminiApiError) {
       return NextResponse.json(
         {
           code: `GEMINI_${error.status}`,
+          provider: "gemini",
           error: error.message,
           retryable: error.retryable,
         },

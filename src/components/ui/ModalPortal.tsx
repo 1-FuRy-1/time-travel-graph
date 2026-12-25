@@ -19,8 +19,9 @@ const FOCUSABLE_SELECTOR = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(",");
 
-// Reference count handles stacked/rapidly toggled modals cleanly
-let openModalCount = 0;
+// Stack tracks nested/stacked modals (e.g. API Keys modal opened on top of Upload modal)
+// so Escape and Tab focus-trapping apply strictly to the topmost open dialog.
+const modalStack: symbol[] = [];
 
 /**
  * Renders a modal directly into `document.body` above all stacking contexts (`z-[9999]`),
@@ -34,10 +35,15 @@ export function ModalPortal({
   scrimColor = "rgba(20, 24, 18, 0.48)",
 }: ModalPortalProps) {
   const [mounted, setMounted] = useState(false);
+  const modalIdRef = useRef<symbol | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const onCloseRef = useRef(onClose);
   const preventCloseRef = useRef(preventClose);
+
+  if (modalIdRef.current === null) {
+    modalIdRef.current = Symbol("modal");
+  }
 
   onCloseRef.current = onClose;
   preventCloseRef.current = preventClose;
@@ -46,14 +52,16 @@ export function ModalPortal({
     setMounted(true);
     previousFocusRef.current = document.activeElement as HTMLElement | null;
 
-    openModalCount += 1;
+    const myId = modalIdRef.current!;
+    modalStack.push(myId);
     document.body.dataset.modalOpen = "true";
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
 
     return () => {
-      openModalCount = Math.max(0, openModalCount - 1);
-      if (openModalCount === 0) {
+      const idx = modalStack.lastIndexOf(myId);
+      if (idx !== -1) modalStack.splice(idx, 1);
+      if (modalStack.length === 0) {
         delete document.body.dataset.modalOpen;
         document.body.style.overflow = prevOverflow;
       }
@@ -78,7 +86,10 @@ export function ModalPortal({
       container.focus();
     }
 
+    const isTopModal = () => modalStack[modalStack.length - 1] === modalIdRef.current;
+
     const onKeyDown = (e: KeyboardEvent) => {
+      if (!isTopModal()) return;
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
@@ -130,6 +141,7 @@ export function ModalPortal({
     };
 
     const blockOutsideWheel = (e: WheelEvent) => {
+      if (!isTopModal()) return;
       if (!container.contains(e.target as Node)) {
         e.preventDefault();
       }
@@ -137,6 +149,7 @@ export function ModalPortal({
     };
 
     const blockOutsideTouchMove = (e: TouchEvent) => {
+      if (!isTopModal()) return;
       if (!container.contains(e.target as Node)) {
         e.preventDefault();
       }

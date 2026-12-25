@@ -255,7 +255,7 @@ export async function generateGroqExplanation(params: {
     if (res.status === 401 || res.status === 403) {
       throw new GroqApiError(
         401,
-        "Your Groq API key appears invalid or lacks permission. Please update it in Settings.",
+        "Your Groq API key appears invalid or lacks permission. Update your Groq API key to continue.",
         { retryable: false, shouldFallbackToGemini: false }
       );
     }
@@ -417,7 +417,7 @@ export async function generateGroqChatReply(params: {
     if (res.status === 401 || res.status === 403) {
       throw new GroqApiError(
         401,
-        "Your Groq API key appears invalid or lacks permission. Please update it in Settings.",
+        "Your Groq API key appears invalid or lacks permission. Update your Groq API key to continue.",
         { retryable: false, shouldFallbackToGemini: false }
       );
     }

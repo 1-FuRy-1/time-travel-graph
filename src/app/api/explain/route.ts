@@ -36,7 +36,10 @@ export async function POST(req: NextRequest) {
   const groqApiKey = getRequiredUserGroqApiKey(req);
   const geminiApiKey = getRequiredUserApiKey(req);
   if (!groqApiKey && !geminiApiKey) {
-    return NextResponse.json({ error: "MISSING_API_KEY" }, { status: 401 });
+    return NextResponse.json(
+      { code: "MISSING_API_KEY", provider: "both", error: "MISSING_API_KEY" },
+      { status: 401 }
+    );
   }
 
   const rate = checkBurstRateLimit(req, "explain", geminiApiKey ?? groqApiKey);
@@ -315,7 +318,10 @@ export async function POST(req: NextRequest) {
 
     // 2. Fallback path: Gemini (uses existing 15 req/min pacer and GEMINI_EXPLAIN_MODEL_CHAIN)
     if (!geminiApiKey) {
-      return NextResponse.json({ error: "MISSING_API_KEY" }, { status: 401 });
+      return NextResponse.json(
+        { code: "MISSING_API_KEY", provider: "gemini", error: "MISSING_API_KEY" },
+        { status: 401 }
+      );
     }
 
     if (!bypassCache) {
@@ -374,7 +380,10 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(result, { status: 200 });
     } catch (geminiErr) {
       if (geminiErr instanceof MissingApiKeyError) {
-        return NextResponse.json({ error: "MISSING_API_KEY" }, { status: 401 });
+        return NextResponse.json(
+          { code: "MISSING_API_KEY", provider: "gemini", error: "MISSING_API_KEY" },
+          { status: 401 }
+        );
       }
       if (geminiErr instanceof GeminiApiError) {
         if (geminiErr.status === 401 || geminiErr.status === 403) {
@@ -419,7 +428,10 @@ export async function POST(req: NextRequest) {
     }
   } catch (error) {
     if (error instanceof MissingApiKeyError) {
-      return NextResponse.json({ error: "MISSING_API_KEY" }, { status: 401 });
+      return NextResponse.json(
+        { code: "MISSING_API_KEY", provider: "both", error: "MISSING_API_KEY" },
+        { status: 401 }
+      );
     }
     console.error("[api/explain] Unexpected error:", error instanceof Error ? error.name : "UnknownError");
     return NextResponse.json(

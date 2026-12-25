@@ -48,6 +48,7 @@ import {
   saveGroqKeyToAppData,
   saveIndexMerged,
 } from "@/lib/drive/sync";
+import { formatKeyRejectedMessage } from "@/lib/api-key-errors";
 import type { DriveErrorCode, DriveIndex } from "@/types/drive";
 
 const LEGACY_SESSION_GEMINI_KEY = "star_atlas_gemini_api_key";
@@ -79,6 +80,8 @@ export interface DriveContextValue {
   accountEmail: string | null;
   geminiApiKey: string | null;
   groqApiKey: string | null;
+  geminiKeyVersion: number;
+  groqKeyVersion: number;
   appDataGranted: boolean;
   hasSavedGeminiKey: boolean;
   hasSavedGroqKey: boolean;
@@ -96,7 +99,7 @@ export interface DriveContextValue {
 
   // Actions
   signIn: () => Promise<void>;
-  reconnectDrive: () => Promise<void>;
+  reconnectDrive: (options?: { skipPausedAction?: boolean }) => Promise<void>;
   signOut: () => void;
   createFolderAndInit: (customName?: string) => Promise<void>;
   createNewFolderAndSwitch: (customName: string) => Promise<void>;
@@ -114,6 +117,8 @@ export interface DriveContextValue {
   retrySavedGroqKey: () => Promise<void>;
   removeSavedGeminiKey: () => Promise<{ ok: boolean; error?: string }>;
   removeSavedGroqKey: () => Promise<{ ok: boolean; error?: string }>;
+  markGeminiKeyRejected: (message?: string) => void;
+  markGroqKeyRejected: (message?: string) => void;
   clearGeminiKey: () => void;
   clearGroqKey: () => void;
   enableReadOnlyBrowse: () => void;
@@ -162,6 +167,8 @@ export function DriveProvider({ children }: { children: React.ReactNode }) {
   const [accountEmail, setAccountEmail] = useState<string | null>(null);
   const [geminiApiKey, setGeminiApiKey] = useState<string | null>(null);
   const [groqApiKey, setGroqApiKey] = useState<string | null>(null);
+  const [geminiKeyVersion, setGeminiKeyVersion] = useState(0);
+  const [groqKeyVersion, setGroqKeyVersion] = useState(0);
   const [appDataGranted, setAppDataGranted] = useState(false);
   const [savedKeyFileId, setSavedKeyFileId] = useState<string | null>(null);
   const [savedGroqKeyFileId, setSavedGroqKeyFileId] = useState<string | null>(null);
@@ -364,6 +371,7 @@ export function DriveProvider({ children }: { children: React.ReactNode }) {
         if (res.ok && data.valid) {
           pendingSavedKeyRef.current = null;
           setGeminiApiKey(apiKey);
+          setGeminiKeyVersion((v) => v + 1);
           setSavedKeyMessage(null);
           setSavedKeyRetryable(false);
           return;
@@ -428,6 +436,7 @@ export function DriveProvider({ children }: { children: React.ReactNode }) {
         if (res.ok && data.valid) {
           pendingSavedGroqKeyRef.current = null;
           setGroqApiKey(apiKey);
+          setGroqKeyVersion((v) => v + 1);
           setSavedGroqKeyMessage(null);
           setSavedGroqKeyRetryable(false);
           return;
@@ -705,7 +714,7 @@ export function DriveProvider({ children }: { children: React.ReactNode }) {
     loadAndVerifySavedGroqKey,
   ]);
 
-  const reconnectDrive = useCallback(async () => {
+  const reconnectDrive = useCallback(async (options?: { skipPausedAction?: boolean }) => {
     setDriveError(null);
     setBusy(true);
     // Start popup request SYNCHRONOUSLY inside click gesture
@@ -746,31 +755,28 @@ export function DriveProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      const retryFn = pausedActionRef.current;
+      const retryFn = options?.skipPausedAction ? null : pausedActionRef.current;
       pausedActionRef.current = null;
       if (retryFn) {
         await retryFn();
-      } else if (!driveIndex) {
-        if (nextInfo.email) setAccountEmail(nextInfo.email);
-        const sessionGen = ++authSessionGenRef.current;
-        await Promise.all([
-          discoverExistingDriveSetup(),
-          loadAndVerifySavedGeminiKey(tokenRes.appDataGranted, sessionGen),
-          loadAndVerifySavedGroqKey(tokenRes.appDataGranted, sessionGen),
-        ]);
       } else {
         if (nextInfo.email) setAccountEmail(nextInfo.email);
+        const sessionGen = authSessionGenRef.current;
+        const loads: Promise<void>[] = [];
+        if (!driveIndex) {
+          loads.push(discoverExistingDriveSetup().then(() => undefined));
+        }
+        // Apply identical guards whether driveIndex is loaded or still null so a rejected saved
+        // key stays unused and a newer in-memory key is never overwritten on reconnect.
         if (tokenRes.appDataGranted) {
-          const sessionGen = authSessionGenRef.current;
-          const loads: Promise<void>[] = [];
           if (!geminiApiKey && !savedKeyFileId) {
             loads.push(loadAndVerifySavedGeminiKey(true, sessionGen));
           }
           if (!groqApiKey && !savedGroqKeyFileId) {
             loads.push(loadAndVerifySavedGroqKey(true, sessionGen));
           }
-          if (loads.length > 0) await Promise.all(loads);
         }
+        if (loads.length > 0) await Promise.all(loads);
       }
     } catch (err) {
       setAuthStatus("expired");
@@ -1008,6 +1014,7 @@ export function DriveProvider({ children }: { children: React.ReactNode }) {
 
         pendingSavedKeyRef.current = null;
         setGeminiApiKey(trimmed);
+        setGeminiKeyVersion((v) => v + 1);
         setSavedKeyMessage(null);
         setSavedKeyRetryable(false);
 
@@ -1107,6 +1114,7 @@ export function DriveProvider({ children }: { children: React.ReactNode }) {
 
         pendingSavedGroqKeyRef.current = null;
         setGroqApiKey(trimmed);
+        setGroqKeyVersion((v) => v + 1);
         setSavedGroqKeyMessage(null);
         setSavedGroqKeyRetryable(false);
 
@@ -1214,6 +1222,24 @@ export function DriveProvider({ children }: { children: React.ReactNode }) {
       setSavedGroqKeyBusy(false);
     }
   }, [handleDriveFailure, savedGroqKeyFileId]);
+
+  // Stops using a rejected key immediately in memory while keeping any saved copy in Drive
+  // appDataFolder untouched until the user replaces or removes it.
+  const markGeminiKeyRejected = useCallback((message?: string) => {
+    geminiKeyGenRef.current += 1;
+    pendingSavedKeyRef.current = null;
+    setGeminiApiKey(null);
+    setSavedKeyRetryable(false);
+    setSavedKeyMessage(message || formatKeyRejectedMessage("gemini"));
+  }, []);
+
+  const markGroqKeyRejected = useCallback((message?: string) => {
+    groqKeyGenRef.current += 1;
+    pendingSavedGroqKeyRef.current = null;
+    setGroqApiKey(null);
+    setSavedGroqKeyRetryable(false);
+    setSavedGroqKeyMessage(message || formatKeyRejectedMessage("groq"));
+  }, []);
 
   const clearGeminiKey = useCallback(() => {
     geminiKeyGenRef.current += 1;
@@ -1335,6 +1361,8 @@ export function DriveProvider({ children }: { children: React.ReactNode }) {
       accountEmail,
       geminiApiKey,
       groqApiKey,
+      geminiKeyVersion,
+      groqKeyVersion,
       appDataGranted,
       hasSavedGeminiKey,
       hasSavedGroqKey,
@@ -1362,6 +1390,8 @@ export function DriveProvider({ children }: { children: React.ReactNode }) {
       retrySavedGroqKey,
       removeSavedGeminiKey,
       removeSavedGroqKey,
+      markGeminiKeyRejected,
+      markGroqKeyRejected,
       clearGeminiKey,
       clearGroqKey,
       enableReadOnlyBrowse,
@@ -1391,6 +1421,8 @@ export function DriveProvider({ children }: { children: React.ReactNode }) {
       accountEmail,
       geminiApiKey,
       groqApiKey,
+      geminiKeyVersion,
+      groqKeyVersion,
       appDataGranted,
       hasSavedGeminiKey,
       hasSavedGroqKey,
@@ -1418,6 +1450,8 @@ export function DriveProvider({ children }: { children: React.ReactNode }) {
       retrySavedGroqKey,
       removeSavedGeminiKey,
       removeSavedGroqKey,
+      markGeminiKeyRejected,
+      markGroqKeyRejected,
       clearGeminiKey,
       clearGroqKey,
       enableReadOnlyBrowse,

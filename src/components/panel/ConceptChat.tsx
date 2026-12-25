@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { AlertTriangle, KeyRound, Loader2, MessageSquare, RefreshCw, Send } from "lucide-react";
 import { BracketButton } from "@/components/ui/BracketButton";
+import { detectRejectedKeyFromText, type RejectedKeyProvider } from "@/lib/api-key-errors";
 import { renderMathTextToHtml, sanitizeExplanationText } from "@/lib/math-render";
 import { ATLAS_PALETTE } from "@/styles/atlas-tokens";
 import type { ChatMessage } from "@/types/drive";
@@ -13,6 +14,7 @@ interface ConceptChatProps {
   messages: ChatMessage[];
   pending: boolean;
   error: string | null;
+  errorProvider?: RejectedKeyProvider | null;
   saveFailed: boolean;
   saving: boolean;
   chatsCorrupt: boolean;
@@ -28,6 +30,7 @@ export function ConceptChat({
   messages,
   pending,
   error,
+  errorProvider = null,
   saveFailed,
   saving,
   chatsCorrupt,
@@ -43,12 +46,7 @@ export function ConceptChat({
   const draft = draftsByConcept[conceptId] ?? "";
   const lastAttempt = lastAttemptByConcept[conceptId] ?? "";
 
-  const isKeyError = Boolean(
-    error &&
-      /api[_\s-]?key|missing_api_key|missing_groq_key|groq.*key|invalid.*key|unauthorized|401|403/i.test(
-        error
-      )
-  );
+  const isKeyError = Boolean(error && (errorProvider || detectRejectedKeyFromText(error)));
 
   const renderedReplies = useMemo(() => {
     const out: Record<string, string> = {};

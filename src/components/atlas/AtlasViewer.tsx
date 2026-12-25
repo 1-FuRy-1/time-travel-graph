@@ -6,6 +6,11 @@ import { AtlasListView } from "@/components/atlas/AtlasListView";
 import { StaircaseCanvas } from "@/components/atlas/StaircaseCanvas";
 import { ReadingPanel } from "@/components/panel/ReadingPanel";
 import { TopBar } from "@/components/panel/TopBar";
+import {
+  ApiKeyRejectedError,
+  shouldClearErrorOnKeyUpdate,
+  type RejectedKeyProvider,
+} from "@/lib/api-key-errors";
 import { getAncestorIds } from "@/lib/graph";
 import { EXPLANATION_PROMPT_VERSION } from "@/lib/prompts";
 import { computeStaircaseLayout } from "@/lib/staircase-layout";
@@ -25,11 +30,14 @@ interface AtlasViewerProps {
   onReconnectDrive?: () => void;
   hasGeminiKey?: boolean;
   hasGroqKey?: boolean;
+  geminiKeyVersion?: number;
+  groqKeyVersion?: number;
   onOpenKeyModal?: () => void;
   onRequestExplain?: (nodeId: string, options?: { bypassCache?: boolean }) => Promise<ExplainResponse | null>;
   chatMessagesByConcept?: Record<string, ChatMessage[]>;
   chatPendingByConcept?: Record<string, boolean>;
   chatErrorByConcept?: Record<string, string | null>;
+  chatErrorProviderByConcept?: Record<string, RejectedKeyProvider | null>;
   chatSaveFailedByConcept?: Record<string, boolean>;
   chatSavingByConcept?: Record<string, boolean>;
   chatsCorrupt?: boolean;
@@ -86,11 +94,14 @@ export function AtlasViewer({
   onReconnectDrive,
   hasGeminiKey = false,
   hasGroqKey = false,
+  geminiKeyVersion = 0,
+  groqKeyVersion = 0,
   onOpenKeyModal,
   onRequestExplain,
   chatMessagesByConcept = {},
   chatPendingByConcept = {},
   chatErrorByConcept = {},
+  chatErrorProviderByConcept = {},
   chatSaveFailedByConcept = {},
   chatSavingByConcept = {},
   chatsCorrupt = false,
@@ -116,7 +127,31 @@ export function AtlasViewer({
   const [explaining, setExplaining] = useState(false);
   const [explainStatus, setExplainStatus] = useState<string | null>(null);
   const [explainError, setExplainError] = useState<string | null>(null);
+  const [explainErrorProvider, setExplainErrorProvider] = useState<RejectedKeyProvider | null>(null);
   const slowTimerRef = useRef<number | null>(null);
+  const lastSeenGeminiKeyVersionRef = useRef(geminiKeyVersion);
+  const lastSeenGroqKeyVersionRef = useRef(groqKeyVersion);
+
+  // Clear stale explanation errors immediately when the relevant API key is updated without reload
+  useEffect(() => {
+    const geminiUpdated = geminiKeyVersion !== lastSeenGeminiKeyVersionRef.current;
+    const groqUpdated = groqKeyVersion !== lastSeenGroqKeyVersionRef.current;
+    if (!geminiUpdated && !groqUpdated) return;
+    lastSeenGeminiKeyVersionRef.current = geminiKeyVersion;
+    lastSeenGroqKeyVersionRef.current = groqKeyVersion;
+
+    const updatedProviders: Array<"gemini" | "groq"> = [];
+    if (geminiUpdated) updatedProviders.push("gemini");
+    if (groqUpdated) updatedProviders.push("groq");
+
+    if (
+      explainError &&
+      updatedProviders.some((u) => shouldClearErrorOnKeyUpdate(explainErrorProvider, explainError, u))
+    ) {
+      setExplainError(null);
+      setExplainErrorProvider(null);
+    }
+  }, [explainError, explainErrorProvider, geminiKeyVersion, groqKeyVersion]);
 
   useEffect(() => {
     return () => {
@@ -165,6 +200,7 @@ export function AtlasViewer({
   const handleSelectNode = (nodeId: string) => {
     setSelectedNodeId(nodeId);
     setExplainError(null);
+    setExplainErrorProvider(null);
     setExplainStatus(null);
   };
 
@@ -181,6 +217,7 @@ export function AtlasViewer({
     }
     setExplaining(true);
     setExplainError(null);
+    setExplainErrorProvider(null);
     setExplainStatus(bypassCache ? "Regenerating explanation..." : "Generating explanation...");
 
     if (slowTimerRef.current !== null) {
@@ -194,6 +231,11 @@ export function AtlasViewer({
       await onRequestExplain(selectedNodeId, { bypassCache });
       setExplainStatus(null);
     } catch (err) {
+      if (err instanceof ApiKeyRejectedError) {
+        setExplainErrorProvider(err.provider);
+      } else {
+        setExplainErrorProvider(null);
+      }
       setExplainError(
         err instanceof Error
           ? err.message
@@ -270,6 +312,7 @@ export function AtlasViewer({
             explaining={explaining}
             explainStatus={explainStatus}
             explainError={explainError}
+            explainErrorProvider={explainErrorProvider}
             onGenerateExplain={
               onRequestExplain
                 ? () => void handleExplainClick(Boolean(activeExplanation))
@@ -279,6 +322,7 @@ export function AtlasViewer({
             chatMessages={selectedNodeId ? (chatMessagesByConcept[selectedNodeId] ?? []) : []}
             chatPending={selectedNodeId ? Boolean(chatPendingByConcept[selectedNodeId]) : false}
             chatError={selectedNodeId ? (chatErrorByConcept[selectedNodeId] ?? null) : null}
+            chatErrorProvider={selectedNodeId ? (chatErrorProviderByConcept[selectedNodeId] ?? null) : null}
             chatSaveFailed={selectedNodeId ? Boolean(chatSaveFailedByConcept[selectedNodeId]) : false}
             chatSaving={selectedNodeId ? Boolean(chatSavingByConcept[selectedNodeId]) : false}
             chatsCorrupt={chatsCorrupt}

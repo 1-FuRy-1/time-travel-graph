@@ -347,9 +347,11 @@ async function generateContentWithFallback(params: {
           `[gemini] step=${stepLabel} chunk=${chunkLabel} model=${model} attempt=${attempt}/${GEMINI_MAX_RETRIES_PER_MODEL} inputChars=${size.chars} inputBytes=${size.bytes} parts=${size.parts} mime=${params.config.responseMimeType ?? "none"} hasSchema=${Boolean(params.config.responseSchema)} thinking=${thinkingLevel} status=${parsed.status} code=${parsed.code}: ${parsed.message}${parsed.details ? ` details=${parsed.details}` : ""}`
         );
 
-        // Fail immediately on invalid API keys or permission errors — no retry, no fallback
+        // Fail immediately on invalid API keys or permission errors — no retry, no fallback.
+        // Normalize auth-related 400 (e.g. API_KEY_INVALID) to 401 so clients handle it consistently.
         if (isAuthError(parsed)) {
-          throw new GeminiApiError(parsed.status, toFriendlyErrorMessage(parsed), false);
+          const authStatus = parsed.status === 403 ? 403 : 401;
+          throw new GeminiApiError(authStatus, toFriendlyErrorMessage(parsed), false);
         }
 
         // For non-size HTTP 400 errors, retry ONCE automatically on the same model before surfacing an error

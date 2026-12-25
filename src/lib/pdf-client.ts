@@ -4,6 +4,11 @@ import type {
   PDFDocumentLoadingTask,
   PDFPageProxy,
 } from "pdfjs-dist/types/src/display/api";
+import {
+  ApiKeyRejectedError,
+  detectRejectedKeyProvider,
+  formatKeyRejectedMessage,
+} from "@/lib/api-key-errors";
 import { UPLOAD_LIMITS } from "@/config/limits";
 import type { OcrPageResult } from "@/types/graph";
 
@@ -238,21 +243,7 @@ async function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function formatHttpError(res: Response, fallbackLabel: string): Promise<string> {
-  let code = "";
-  let detail = "";
-  try {
-    const body = (await res.json()) as { code?: string; error?: string; message?: string };
-    code = body.code ?? "";
-    detail = body.error || body.message || "";
-  } catch {
-    detail = res.statusText || "";
-  }
-  const codePart = code ? ` (${code})` : "";
-  return `${fallbackLabel} failed [HTTP ${res.status}${codePart}]${detail ? `: ${detail}` : ""}`;
-}
-
-async function postOcrBatchWithRetry(
+export async function postOcrBatchWithRetry(
   pages: Array<{ pageNumber: number; mimeType: "image/jpeg" | "image/webp"; imageBase64: string }>,
   geminiApiKey: string,
   onProgress?: (status: string) => void
@@ -272,6 +263,39 @@ async function postOcrBatchWithRetry(
     if (res.ok) {
       const json = (await res.json()) as { pages: OcrPageResult[] };
       return json.pages;
+    }
+
+    let code = "";
+    let detail = "";
+    let provider: string | undefined;
+    try {
+      const body = (await res.json()) as {
+        code?: string;
+        error?: string;
+        message?: string;
+        provider?: string;
+      };
+      code = body.code ?? "";
+      detail = body.error || body.message || "";
+      provider = body.provider;
+    } catch {
+      detail = res.statusText || "";
+    }
+
+    const rejectedProvider = detectRejectedKeyProvider({
+      status: res.status,
+      code,
+      error: detail,
+      provider,
+      defaultProvider: "gemini",
+    });
+    if (rejectedProvider) {
+      throw new ApiKeyRejectedError(
+        rejectedProvider,
+        res.status,
+        code,
+        formatKeyRejectedMessage(rejectedProvider)
+      );
     }
 
     const isRetryable =
@@ -294,7 +318,9 @@ async function postOcrBatchWithRetry(
       continue;
     }
 
-    throw new Error(await formatHttpError(res, `Scanning pages ${pages.map((p) => p.pageNumber).join(", ")}`));
+    const codePart = code ? ` (${code})` : "";
+    const fallbackLabel = `Scanning pages ${pages.map((p) => p.pageNumber).join(", ")}`;
+    throw new Error(`${fallbackLabel} failed [HTTP ${res.status}${codePart}]${detail ? `: ${detail}` : ""}`);
   }
 
   throw new Error("Reading scanned pages failed after repeated rate-limit retries.");

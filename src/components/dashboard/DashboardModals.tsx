@@ -1,11 +1,17 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, FileUp, Loader2, Paperclip, Plus, ScanText, X } from "lucide-react";
+import { AlertTriangle, FileUp, KeyRound, Loader2, Paperclip, Plus, RefreshCw, ScanText, X } from "lucide-react";
 import { BracketButton } from "@/components/ui/BracketButton";
 import { ModalPortal } from "@/components/ui/ModalPortal";
 import { UPLOAD_LIMITS } from "@/config/limits";
-import { downloadJsonFile, findPdfInFolderByName, uploadPdfToDrive } from "@/lib/drive/client";
+import {
+  ApiKeyRejectedError,
+  formatKeyRejectedMessage,
+  isDriveExpiredErrorMessage,
+  type RejectedKeyProvider,
+} from "@/lib/api-key-errors";
+import { downloadJsonFile, DriveApiError, findPdfInFolderByName, uploadPdfToDrive } from "@/lib/drive/client";
 import { useDrive } from "@/lib/drive/context";
 import { createGraphBundleInDrive, saveAttachedSliceBundle } from "@/lib/drive/sync";
 import { mergeGraphsInWaves, type CachedMergeWave } from "@/lib/merge-waves";
@@ -15,13 +21,17 @@ import {
   splitPagesIntoChunks,
   type SlicedPdfPage,
 } from "@/lib/pdf-client";
+import {
+  postJsonWithRetry,
+  savePreparedGraphToDrive,
+  type PreparedDriveSave,
+} from "@/lib/upload-helpers";
 import { SAGE_PALETTE } from "@/styles/sage-tokens";
 import {
   DriveGraphFileSchema,
   type DriveIndexGraphEntry,
   type ExtractResponse,
   type MergeResponse,
-  type SourcePdfMeta,
 } from "@/types/drive";
 import type { ConceptGraph, DocumentChunk } from "@/types/graph";
 
@@ -61,6 +71,7 @@ interface ResumeState {
   extractedPages: Map<number, SlicedPdfPage>;
   completedChunks: Map<string, CompletedChunk>;
   completedMergeWaves: Map<string, CachedMergeWave>;
+  preparedSave: PreparedDriveSave | null;
 }
 
 function makeShortId(prefix?: string): string {
@@ -69,74 +80,6 @@ function makeShortId(prefix?: string): string {
       ? crypto.randomUUID().slice(0, 8)
       : Math.random().toString(36).slice(2, 10);
   return prefix ? `${prefix}_${rand}` : rand;
-}
-
-async function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-async function formatApiError(res: Response, label: string): Promise<string> {
-  let code = "";
-  let detail = "";
-  try {
-    const body = (await res.json()) as { code?: string; error?: string; message?: string };
-    code = body.code ?? "";
-    detail = body.error || body.message || "";
-  } catch {
-    detail = res.statusText || "";
-  }
-  const codePart = code ? ` (${code})` : "";
-  return `${label} failed [HTTP ${res.status}${codePart}]${detail ? `: ${detail}` : ""}`;
-}
-
-async function postJsonWithRetry<T>(params: {
-  url: string;
-  body: unknown;
-  apiKey: string;
-  label: string;
-  onStatus?: (msg: string) => void;
-  maxAttempts?: number;
-}): Promise<T> {
-  const maxAttempts = params.maxAttempts ?? 4;
-
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    const res = await fetch(params.url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-user-api-key": params.apiKey,
-      },
-      body: JSON.stringify(params.body),
-    });
-
-    if (res.ok) {
-      return (await res.json()) as T;
-    }
-
-    const retryable =
-      res.status === 429 ||
-      res.status === 503 ||
-      res.status === 502 ||
-      res.status === 504 ||
-      res.status === 500;
-
-    if (retryable && attempt < maxAttempts) {
-      const retryHeader = Number(res.headers.get("Retry-After"));
-      const delayMs =
-        Number.isFinite(retryHeader) && retryHeader > 0
-          ? retryHeader * 1000
-          : Math.min(24_000, 3000 * Math.pow(2, attempt - 1)) + Math.floor(Math.random() * 800);
-      params.onStatus?.(
-        `${params.label}: HTTP ${res.status}, waiting ${Math.round(delayMs / 1000)}s before retry ${attempt + 1}/${maxAttempts}...`
-      );
-      await sleep(delayMs);
-      continue;
-    }
-
-    throw new Error(await formatApiError(res, params.label));
-  }
-
-  throw new Error(`${params.label} failed after ${maxAttempts} attempts.`);
 }
 
 export function PdfIngestModal({
@@ -148,11 +91,15 @@ export function PdfIngestModal({
   onSuccess,
 }: PdfModalProps) {
   const {
+    authStatus,
     folderId,
     indexFileId,
     driveIndex,
     geminiApiKey,
+    geminiKeyVersion,
     openKeyModal,
+    markGeminiKeyRejected,
+    reconnectDrive,
     updateLocalIndex,
     setSyncStatus,
     markSyncedNow,
@@ -187,10 +134,33 @@ export function PdfIngestModal({
   const [progressText, setProgressText] = useState("");
   const [progressPct, setProgressPct] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [keyRejectedProvider, setKeyRejectedProvider] = useState<RejectedKeyProvider | null>(null);
   const [hasResumableState, setHasResumableState] = useState(false);
+  const [hasPreparedSave, setHasPreparedSave] = useState(false);
+  const [driveExpiredInModal, setDriveExpiredInModal] = useState(false);
+  const [reconnectingDrive, setReconnectingDrive] = useState(false);
 
   const resumeRef = useRef<ResumeState | null>(null);
   const submittingRef = useRef(false);
+  const lastSeenGeminiKeyVersionRef = useRef(geminiKeyVersion);
+
+  // Clear stale AI/key errors immediately once a new Gemini key is verified without losing PDF or progress
+  useEffect(() => {
+    if (geminiKeyVersion === lastSeenGeminiKeyVersionRef.current) return;
+    lastSeenGeminiKeyVersionRef.current = geminiKeyVersion;
+    setKeyRejectedProvider(null);
+    setError((prev) => (isDriveExpiredErrorMessage(prev) ? prev : null));
+  }, [geminiKeyVersion]);
+
+  // Track Drive expiration while the upload window stays open over the page banner
+  useEffect(() => {
+    if (authStatus === "expired") {
+      setDriveExpiredInModal(true);
+    } else if (authStatus === "signed_in" && driveExpiredInModal) {
+      setDriveExpiredInModal(false);
+      setError((prev) => (isDriveExpiredErrorMessage(prev) ? null : prev));
+    }
+  }, [authStatus, driveExpiredInModal]);
 
   useEffect(() => {
     fetch("/api/limits")
@@ -206,7 +176,9 @@ export function PdfIngestModal({
   const handleFileChange = async (selected: File | null) => {
     if (running || submittingRef.current) return;
     setError(null);
+    setKeyRejectedProvider(null);
     setHasResumableState(false);
+    setHasPreparedSave(false);
     resumeRef.current = null;
     setFile(selected);
     setTotalPages(0);
@@ -230,15 +202,24 @@ export function PdfIngestModal({
     }
   };
 
+  const handleReconnectDrive = async () => {
+    if (reconnectingDrive || running) return;
+    setReconnectingDrive(true);
+    try {
+      await reconnectDrive({ skipPausedAction: true });
+    } finally {
+      setReconnectingDrive(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (running || submittingRef.current) return;
-    setError(null);
-
-    if (!geminiApiKey) {
-      openKeyModal();
+    if (authStatus === "expired" || driveExpiredInModal) {
       return;
     }
+    setError(null);
+    setKeyRejectedProvider(null);
 
     if (!file || !folderId || !indexFileId || !driveIndex) {
       setError("Select a PDF file and ensure Google Drive is connected.");
@@ -264,9 +245,20 @@ export function PdfIngestModal({
         extractedPages: new Map<number, SlicedPdfPage>(),
         completedChunks: new Map<string, CompletedChunk>(),
         completedMergeWaves: new Map<string, CachedMergeWave>(),
+        preparedSave: null,
       };
     }
     const resumeState = resumeRef.current;
+
+    // Only require a Gemini key if AI work (OCR / extract / merge) still needs to run.
+    // Once `preparedSave` exists, Resume saves straight to Drive with ZERO AI calls.
+    if (!resumeState.preparedSave && !geminiApiKey) {
+      const msg = formatKeyRejectedMessage("gemini");
+      setKeyRejectedProvider("gemini");
+      setError(msg);
+      openKeyModal();
+      return;
+    }
 
     const graphId = mode === "attach" && targetEntry ? targetEntry.id : makeShortId();
     const pinnedFolderId = pinnedSubjectFolderIdRef.current;
@@ -283,261 +275,254 @@ export function PdfIngestModal({
     setSyncStatus("syncing");
 
     try {
-      // 1. Read PDF pages (digital text first; OCR only truly scanned pages; reuses cached pages on retry)
-      const sliced = await sliceAndExtractPdfPages({
-        file,
-        startPage,
-        endPage,
-        forceOcr,
-        geminiApiKey,
-        existingPages: resumeState.extractedPages,
-        onProgress: (status, pct) => {
-          setProgressText(status);
-          setProgressPct(Math.round(pct * 0.45));
-        },
-        limits: {
-          maxPagesPerSlice: limits.MAX_TOTAL_PAGES_PER_RUN,
-          maxOcrPagesPerSlice: limits.BYOK_MAX_OCR_PAGES_PER_SLICE,
-          maxOcrBatchImages: limits.MAX_OCR_BATCH_IMAGES,
-          maxOcrImageKb: limits.MAX_OCR_IMAGE_KB,
-          ocrAutoDetectMinChars: limits.OCR_AUTO_DETECT_MIN_CHARS,
-          ocrAutoDetectMinWords: limits.OCR_AUTO_DETECT_MIN_WORDS,
-        },
-      });
-
-      // 2. Auto-split into strictly disjoint chunks (<= 13 pages AND <= 42k chars) — zero overlapping boundary pages
-      const pageChunks = splitPagesIntoChunks(
-        sliced.pages,
-        limits.AUTO_CHUNK_MAX_PAGES,
-        limits.AUTO_CHUNK_MAX_CHARS
-      );
-
-      // 3. Process chunks sequentially; skip chunks already finished in resumeState
-      const orderedCompleted: CompletedChunk[] = [];
-      for (let i = 0; i < pageChunks.length; i++) {
-        const chunk = pageChunks[i];
-        const chunkKey = `${chunk.startPage}-${chunk.endPage}`;
-        const existingDone = resumeState.completedChunks.get(chunkKey);
-        const pctBase = 45 + Math.round((i / pageChunks.length) * 35);
-
-        if (existingDone) {
-          orderedCompleted.push(existingDone);
-          continue;
+      // Run AI pipeline ONLY when finished work is not already cached in `preparedSave`
+      if (!resumeState.preparedSave) {
+        if (!geminiApiKey) {
+          throw new ApiKeyRejectedError("gemini", 401, "MISSING_API_KEY");
         }
 
-        // Skip blank / sub-50-char chunks (e.g. blank trailing page in a 200-page scan)
-        const combinedTextLen = chunk.pages.map((p) => p.text).join("\n").trim().length;
-        if (combinedTextLen < 50) {
-          continue;
-        }
+        // 1. Read PDF pages (reuse cached pages; skip pdfjs entirely if every page is already extracted)
+        const allPagesCached = (() => {
+          for (let p = startPage; p <= endPage; p++) {
+            if (!resumeState.extractedPages.has(p)) return false;
+          }
+          return true;
+        })();
 
-        const sourceId = makeShortId("src");
-        const chunkLabel =
-          pageChunks.length > 1
-            ? `Chunk ${i + 1}/${pageChunks.length} (p.${chunk.startPage}–${chunk.endPage})`
-            : `Pages ${chunk.startPage}–${chunk.endPage}`;
+        const slicedPages: SlicedPdfPage[] = allPagesCached
+          ? Array.from({ length: endPage - startPage + 1 }, (_, i) => resumeState.extractedPages.get(startPage + i)!)
+          : (
+              await sliceAndExtractPdfPages({
+                file,
+                startPage,
+                endPage,
+                forceOcr,
+                geminiApiKey,
+                existingPages: resumeState.extractedPages,
+                onProgress: (status, pct) => {
+                  setProgressText(status);
+                  setProgressPct(Math.round(pct * 0.45));
+                },
+                limits: {
+                  maxPagesPerSlice: limits.MAX_TOTAL_PAGES_PER_RUN,
+                  maxOcrPagesPerSlice: limits.BYOK_MAX_OCR_PAGES_PER_SLICE,
+                  maxOcrBatchImages: limits.MAX_OCR_BATCH_IMAGES,
+                  maxOcrImageKb: limits.MAX_OCR_IMAGE_KB,
+                  ocrAutoDetectMinChars: limits.OCR_AUTO_DETECT_MIN_CHARS,
+                  ocrAutoDetectMinWords: limits.OCR_AUTO_DETECT_MIN_WORDS,
+                },
+              })
+            ).pages;
 
-        setProgressText(`Extracting ${chunkLabel}...`);
-        setProgressPct(pctBase);
+        // 2. Auto-split into strictly disjoint chunks (<= 13 pages AND <= 42k chars) — zero overlapping boundary pages
+        const pageChunks = splitPagesIntoChunks(
+          slicedPages,
+          limits.AUTO_CHUNK_MAX_PAGES,
+          limits.AUTO_CHUNK_MAX_CHARS
+        );
 
-        const extracted = await postJsonWithRetry<ExtractResponse>({
-          url: "/api/extract",
-          apiKey: geminiApiKey,
-          label: chunkLabel,
-          onStatus: (msg) => setProgressText(msg),
-          body: {
-            title: effectiveTitle,
-            pages: chunk.pages.map((p) => ({ pageNumber: p.pageNumber, text: p.text })),
-            pageRange: {
-              startPage: chunk.startPage,
-              endPage: chunk.endPage,
-              totalDocumentPages: totalPages || endPage,
+        // 3. Process chunks sequentially; skip chunks already finished in resumeState
+        const orderedCompleted: CompletedChunk[] = [];
+        for (let i = 0; i < pageChunks.length; i++) {
+          const chunk = pageChunks[i];
+          const chunkKey = `${chunk.startPage}-${chunk.endPage}`;
+          const existingDone = resumeState.completedChunks.get(chunkKey);
+          const pctBase = 45 + Math.round((i / pageChunks.length) * 35);
+
+          if (existingDone) {
+            orderedCompleted.push(existingDone);
+            continue;
+          }
+
+          // Skip blank / sub-50-char chunks (e.g. blank trailing page in a 200-page scan)
+          const combinedTextLen = chunk.pages.map((p) => p.text).join("\n").trim().length;
+          if (combinedTextLen < 50) {
+            continue;
+          }
+
+          const sourceId = makeShortId("src");
+          const chunkLabel =
+            pageChunks.length > 1
+              ? `Chunk ${i + 1}/${pageChunks.length} (p.${chunk.startPage}–${chunk.endPage})`
+              : `Pages ${chunk.startPage}–${chunk.endPage}`;
+
+          setProgressText(`Extracting ${chunkLabel}...`);
+          setProgressPct(pctBase);
+
+          const extracted = await postJsonWithRetry<ExtractResponse>({
+            url: "/api/extract",
+            apiKey: geminiApiKey,
+            label: chunkLabel,
+            onStatus: (msg) => setProgressText(msg),
+            body: {
+              title: effectiveTitle,
+              pages: chunk.pages.map((p) => ({ pageNumber: p.pageNumber, text: p.text })),
+              pageRange: {
+                startPage: chunk.startPage,
+                endPage: chunk.endPage,
+                totalDocumentPages: totalPages || endPage,
+              },
+              sourceId,
             },
+          });
+
+          const completed: CompletedChunk = {
+            chunkKey,
+            startPage: chunk.startPage,
+            endPage: chunk.endPage,
             sourceId,
+            graph: extracted.graph,
+            chunks: extracted.chunks,
+          };
+          resumeState.completedChunks.set(chunkKey, completed);
+          orderedCompleted.push(completed);
+          setHasResumableState(true);
+        }
+
+        if (orderedCompleted.length === 0) {
+          throw new Error("No extractable text (at least 50 characters) was found in the selected pages.");
+        }
+
+        // 4. Combine/Merge extracted chunks in bounded waves (nodes+edges only on /api/merge)
+        const finalChunks: DocumentChunk[] = orderedCompleted.flatMap((c) => c.chunks);
+        const sliceGraphs = orderedCompleted.map((c, idx) => ({
+          id: c.sourceId,
+          sourceId: c.sourceId,
+          title:
+            mode === "new"
+              ? `${effectiveTitle} (Part ${idx + 1}: p.${c.startPage}–${c.endPage})`
+              : `${file.name} (p.${c.startPage}–${c.endPage})`,
+          pageRange: {
+            startPage: c.startPage,
+            endPage: c.endPage,
+            totalDocumentPages: totalPages || endPage,
           },
+          nodes: c.graph.nodes,
+          edges: c.graph.edges,
+        }));
+
+        let baseGraph: { id: string; title: string; nodes: ConceptGraph["nodes"]; edges: ConceptGraph["edges"] } | undefined;
+        if (mode === "attach") {
+          if (!targetEntry) {
+            throw new Error("Missing target graph to attach PDF to.");
+          }
+          setProgressText("Loading existing graph from Drive...");
+          setProgressPct(80);
+          const existingGraphFile = await runWithDriveErrorHandling(() =>
+            downloadJsonFile(targetEntry.graphFileId, DriveGraphFileSchema)
+          );
+          baseGraph = {
+            id: existingGraphFile.id,
+            title: existingGraphFile.title,
+            nodes: existingGraphFile.graph.nodes,
+            edges: existingGraphFile.graph.edges,
+          };
+        }
+
+        const mergeResult = await mergeGraphsInWaves({
+          mode: mode === "new" ? "combine" : "attach",
+          baseGraph,
+          sliceGraphs,
+          waveSize: limits.MAX_MERGE_DOCS,
+          completedWaves: resumeState.completedMergeWaves,
+          onWaveStart: (waveIdx, totalWaves, count) => {
+            setProgressText(
+              totalWaves > 1
+                ? `Merging wave ${waveIdx}/${totalWaves} (${count} graphs)...`
+                : mode === "attach"
+                  ? "Merging new pages into existing graph..."
+                  : `Merging ${count} chunks into one graph...`
+            );
+            setProgressPct(82 + Math.round(((waveIdx - 1) / totalWaves) * 5));
+          },
+          postMerge: (body, label) =>
+            postJsonWithRetry<MergeResponse>({
+              url: "/api/merge",
+              apiKey: geminiApiKey,
+              label,
+              onStatus: (msg) => setProgressText(msg),
+              body,
+            }),
         });
 
-        const completed: CompletedChunk = {
-          chunkKey,
-          startPage: chunk.startPage,
-          endPage: chunk.endPage,
-          sourceId,
-          graph: extracted.graph,
-          chunks: extracted.chunks,
+        resumeState.preparedSave = {
+          mode,
+          graphId,
+          effectiveTitle,
+          finalGraph: mergeResult.graph,
+          finalChunks,
+          nodeIdRedirects: mergeResult.nodeIdRedirects,
+          primarySourceId: orderedCompleted[0].sourceId,
+          fullPageRange: {
+            startPage,
+            endPage,
+            totalDocumentPages: totalPages || endPage,
+          },
+          targetPdfFolderId,
+          pinnedSubjectFolderId: pinnedFolderId,
+          uploadedPdf: null,
         };
-        resumeState.completedChunks.set(chunkKey, completed);
-        orderedCompleted.push(completed);
+        setHasPreparedSave(true);
         setHasResumableState(true);
       }
 
-      if (orderedCompleted.length === 0) {
-        throw new Error("No extractable text (at least 50 characters) was found in the selected pages.");
-      }
-
-      // 4. Combine/Merge extracted chunks in bounded waves (nodes+edges only on /api/merge)
-      let finalGraph: ConceptGraph;
-      let finalChunks: DocumentChunk[] = orderedCompleted.flatMap((c) => c.chunks);
-      let nodeIdRedirects: Record<string, string> = {};
-
-      const sliceGraphs = orderedCompleted.map((c, idx) => ({
-        id: c.sourceId,
-        sourceId: c.sourceId,
-        title:
-          mode === "new"
-            ? `${effectiveTitle} (Part ${idx + 1}: p.${c.startPage}–${c.endPage})`
-            : `${file.name} (p.${c.startPage}–${c.endPage})`,
-        pageRange: {
-          startPage: c.startPage,
-          endPage: c.endPage,
-          totalDocumentPages: totalPages || endPage,
+      // 5. Persist finished work to Google Drive (Resume enters directly here — ZERO AI calls!)
+      const saved = await savePreparedGraphToDrive({
+        prepared: resumeState.preparedSave,
+        file,
+        folderId,
+        indexFileId,
+        driveIndex,
+        targetEntry,
+        onStatus: setProgressText,
+        onProgress: setProgressPct,
+        deps: {
+          findPdfInFolderByName,
+          uploadPdfToDrive,
+          createGraphBundleInDrive,
+          downloadExistingGraphFile: (graphFileId) =>
+            downloadJsonFile(graphFileId, DriveGraphFileSchema),
+          saveAttachedSliceBundle,
+          runWithDriveErrorHandling,
         },
-        nodes: c.graph.nodes,
-        edges: c.graph.edges,
-      }));
-
-      let baseGraph: { id: string; title: string; nodes: ConceptGraph["nodes"]; edges: ConceptGraph["edges"] } | undefined;
-      if (mode === "attach") {
-        if (!targetEntry) {
-          throw new Error("Missing target graph to attach PDF to.");
-        }
-        setProgressText("Loading existing graph from Drive...");
-        setProgressPct(80);
-        const existingGraphFile = await runWithDriveErrorHandling(() =>
-          downloadJsonFile(targetEntry.graphFileId, DriveGraphFileSchema)
-        );
-        baseGraph = {
-          id: existingGraphFile.id,
-          title: existingGraphFile.title,
-          nodes: existingGraphFile.graph.nodes,
-          edges: existingGraphFile.graph.edges,
-        };
-      }
-
-      const mergeResult = await mergeGraphsInWaves({
-        mode: mode === "new" ? "combine" : "attach",
-        baseGraph,
-        sliceGraphs,
-        waveSize: limits.MAX_MERGE_DOCS,
-        completedWaves: resumeState.completedMergeWaves,
-        onWaveStart: (waveIdx, totalWaves, count) => {
-          setProgressText(
-            totalWaves > 1
-              ? `Merging wave ${waveIdx}/${totalWaves} (${count} graphs)...`
-              : mode === "attach"
-                ? "Merging new pages into existing graph..."
-                : `Merging ${count} chunks into one graph...`
-          );
-          setProgressPct(82 + Math.round(((waveIdx - 1) / totalWaves) * 5));
-        },
-        postMerge: (body, label) =>
-          postJsonWithRetry<MergeResponse>({
-            url: "/api/merge",
-            apiKey: geminiApiKey,
-            label,
-            onStatus: (msg) => setProgressText(msg),
-            body,
-          }),
       });
-      finalGraph = mergeResult.graph;
-      nodeIdRedirects = mergeResult.nodeIdRedirects;
 
-      // 5. Upload source PDF strictly inside folderId ONLY after extraction & merge succeed (reuses existing file name)
-      const primarySourceId = orderedCompleted[0].sourceId;
-      const fullPageRange = {
-        startPage,
-        endPage,
-        totalDocumentPages: totalPages || endPage,
-      };
-
-      setProgressText("Saving source PDF in your Drive folder...");
-      setProgressPct(88);
-      const existingPdf = await runWithDriveErrorHandling(() =>
-        findPdfInFolderByName(targetPdfFolderId, file.name)
-      );
-      const uploadedPdf =
-        existingPdf ??
-        (await runWithDriveErrorHandling(() =>
-          uploadPdfToDrive({
-            file,
-            folderId: targetPdfFolderId,
-            graphId,
-            sourceId: primarySourceId,
-            onProgress: (uploadPct) => {
-              setProgressPct(Math.round(88 + uploadPct * 0.06));
-            },
-          })
-        ));
-
-      const newSourcePdf: SourcePdfMeta = {
-        sourceId: primarySourceId,
-        fileName: file.name,
-        driveFileId: uploadedPdf.id,
-        sizeBytes: file.size,
-        pageRange: fullPageRange,
-        addedAt: new Date().toISOString(),
-      };
-
-      if (mode === "new") {
-        setProgressText("Saving graph to Google Drive...");
-        setProgressPct(95);
-        const { index: nextIndex } = await runWithDriveErrorHandling(() =>
-          createGraphBundleInDrive({
-            folderId,
-            subjectFolderId: pinnedFolderId,
-            indexFileId,
-            currentIndex: driveIndex,
-            graphId,
-            title: effectiveTitle,
-            sourcePdf: newSourcePdf,
-            chunks: finalChunks,
-            graph: finalGraph,
-          })
-        );
-        updateLocalIndex(nextIndex);
-        markSyncedNow();
-        resumeRef.current = null;
-        setHasResumableState(false);
-        setProgressPct(100);
-        onSuccess(graphId);
-        return;
-      }
-
-      // ATTACH SAVE
-      if (!targetEntry) {
-        throw new Error("Missing target graph to attach PDF to.");
-      }
-      const existingGraphFile = await runWithDriveErrorHandling(() =>
-        downloadJsonFile(targetEntry.graphFileId, DriveGraphFileSchema)
-      );
-      setProgressText("Remapping progress and saving to Drive...");
-      setProgressPct(95);
-      const { index: nextIndex } = await runWithDriveErrorHandling(() =>
-        saveAttachedSliceBundle({
-          indexFileId,
-          currentIndex: driveIndex,
-          entry: targetEntry,
-          existingGraphFile,
-          newSourcePdf,
-          mergedGraph: finalGraph,
-          prefixedNewChunks: finalChunks,
-          nodeIdRedirects,
-        })
-      );
-
-      updateLocalIndex(nextIndex);
+      updateLocalIndex(saved.index);
       markSyncedNow();
       resumeRef.current = null;
       setHasResumableState(false);
+      setHasPreparedSave(false);
+      setKeyRejectedProvider(null);
+      setDriveExpiredInModal(false);
       setProgressPct(100);
-      onSuccess(targetEntry.id);
+      onSuccess(saved.graphId);
     } catch (err) {
       setSyncStatus("error");
-      const msg = err instanceof Error ? err.message : "Failed to process PDF.";
-      console.error("[PdfIngestModal]", err);
-      setError(msg);
+      if (err instanceof ApiKeyRejectedError) {
+        if (err.provider === "gemini") {
+          markGeminiKeyRejected(err.message);
+        }
+        setKeyRejectedProvider(err.provider);
+        setError(err.message);
+      } else if (err instanceof DriveApiError && err.code === "TOKEN_EXPIRED") {
+        setDriveExpiredInModal(true);
+        setError(
+          resumeRef.current?.preparedSave
+            ? "Google Drive session expired. Your finished work is safe in memory — reconnect Drive, then click Resume to save without calling the AI again."
+            : "Google Drive session expired. Your progress is safe in memory — reconnect Drive, then click Resume to continue."
+        );
+      } else {
+        const msg = err instanceof Error ? err.message : "Failed to process PDF.";
+        console.error("[PdfIngestModal]", err);
+        setError(msg);
+      }
+
       if (
         resumeRef.current &&
-        (resumeRef.current.completedChunks.size > 0 || resumeRef.current.extractedPages.size > 0)
+        (resumeRef.current.preparedSave !== null ||
+          resumeRef.current.completedMergeWaves.size > 0 ||
+          resumeRef.current.completedChunks.size > 0 ||
+          resumeRef.current.extractedPages.size > 0)
       ) {
         setHasResumableState(true);
       }
@@ -548,6 +533,8 @@ export function PdfIngestModal({
   };
 
   const completedChunkCount = resumeRef.current?.completedChunks.size ?? 0;
+  const isDriveExpired = authStatus === "expired" || driveExpiredInModal;
+  const needsGeminiKey = !hasPreparedSave && (keyRejectedProvider === "gemini" || !geminiApiKey);
 
   return (
     <ModalPortal onClose={onClose} preventClose={running} scrimColor="rgba(20, 24, 18, 0.48)">
@@ -710,6 +697,7 @@ export function PdfIngestModal({
                       const v = Math.max(1, Number(e.target.value) || 1);
                       setStartPage(v);
                       setHasResumableState(false);
+                      setHasPreparedSave(false);
                       resumeRef.current = null;
                     }}
                     className="w-full border-b bg-transparent py-1.5 text-xs tabular-nums outline-none focus:border-[#141812] disabled:cursor-not-allowed disabled:opacity-50"
@@ -734,6 +722,7 @@ export function PdfIngestModal({
                       const v = Math.min(totalPages, Math.max(startPage, Number(e.target.value) || startPage));
                       setEndPage(v);
                       setHasResumableState(false);
+                      setHasPreparedSave(false);
                       resumeRef.current = null;
                     }}
                     className="w-full border-b bg-transparent py-1.5 text-xs tabular-nums outline-none focus:border-[#141812] disabled:cursor-not-allowed disabled:opacity-50"
@@ -760,6 +749,7 @@ export function PdfIngestModal({
                     if (running || submittingRef.current) return;
                     setForceOcr(e.target.checked);
                     setHasResumableState(false);
+                    setHasPreparedSave(false);
                     resumeRef.current = null;
                   }}
                   className="disabled:cursor-not-allowed"
@@ -804,21 +794,86 @@ export function PdfIngestModal({
             </div>
           )}
 
+          {!error && isDriveExpired && (
+            <div
+              className="flex items-start gap-2 border-l-2 py-1 pl-3 text-xs leading-relaxed break-words"
+              style={{ borderColor: SAGE_PALETTE.error, color: SAGE_PALETTE.error }}
+            >
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>
+                {hasPreparedSave
+                  ? "Google Drive session expired. Your finished work is safe in memory — reconnect Drive, then click Resume to save without calling the AI again."
+                  : "Google Drive session expired. Reconnect Drive to continue."}
+              </span>
+            </div>
+          )}
+
+          {!error && !isDriveExpired && hasPreparedSave && !running && (
+            <div
+              className="rounded-lg border px-3 py-2 text-xs leading-relaxed"
+              style={{
+                backgroundColor: "rgba(212, 245, 122, 0.25)",
+                borderColor: SAGE_PALETTE.hairline,
+                color: SAGE_PALETTE.ink,
+              }}
+            >
+              Your PDF extraction and merge are finished. Click Resume to save to Google Drive
+              without calling the AI again.
+            </div>
+          )}
+
+          {!error && !isDriveExpired && !hasPreparedSave && completedChunkCount > 0 && !running && (
+            <div
+              className="rounded-lg border px-3 py-2 text-xs leading-relaxed"
+              style={{
+                backgroundColor: "rgba(212, 245, 122, 0.25)",
+                borderColor: SAGE_PALETTE.hairline,
+                color: SAGE_PALETTE.ink,
+              }}
+            >
+              {completedChunkCount} finished chunk{completedChunkCount === 1 ? "" : "s"} kept in
+              memory. Click Resume to continue from where it stopped.
+            </div>
+          )}
+
           <div className="flex items-center justify-end gap-3 pt-2">
             <BracketButton variant="ghost" onClick={onClose} disabled={running}>
               Cancel
             </BracketButton>
-            <BracketButton type="submit" variant="primary" disabled={running || inspecting || !file}>
-              {running
-                ? "Working..."
-                : hasResumableState && error
-                  ? completedChunkCount > 0
-                    ? `Resume (after chunk ${completedChunkCount})`
-                    : "Retry"
-                  : mode === "attach"
-                    ? "Slice, Merge & Save"
-                    : "Extract & Save"}
-            </BracketButton>
+            {isDriveExpired ? (
+              <BracketButton
+                type="button"
+                variant="primary"
+                onClick={() => void handleReconnectDrive()}
+                disabled={reconnectingDrive || running}
+              >
+                {reconnectingDrive ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="h-3.5 w-3.5" />
+                )}
+                {reconnectingDrive ? "Reconnecting..." : "Reconnect Drive"}
+              </BracketButton>
+            ) : needsGeminiKey ? (
+              <BracketButton type="button" variant="primary" onClick={openKeyModal} disabled={running}>
+                <KeyRound className="h-3.5 w-3.5" />
+                Update API keys
+              </BracketButton>
+            ) : (
+              <BracketButton type="submit" variant="primary" disabled={running || inspecting || !file}>
+                {running
+                  ? "Working..."
+                  : hasPreparedSave
+                    ? "Resume (save to Drive)"
+                    : hasResumableState && (completedChunkCount > 0 || error)
+                      ? completedChunkCount > 0
+                        ? `Resume (after chunk ${completedChunkCount})`
+                        : "Retry"
+                      : mode === "attach"
+                        ? "Slice, Merge & Save"
+                        : "Extract & Save"}
+              </BracketButton>
+            )}
           </div>
         </form>
       </div>
