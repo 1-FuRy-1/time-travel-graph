@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
+  collapseDoubleEscapedLatexCommands,
   formatMathFallbackPlainText,
   isLikelyMathInBackticks,
   normalizeLatexForKatex,
@@ -273,6 +274,107 @@ async function testUiWiring() {
   assert.ok(css.includes("color: inherit;"), ".katex must inherit color for dark selected pills");
 }
 
+function testDoubleEscapedLatexAndBareEnvironments() {
+  // 1. Direct command collapse preserving genuine row breaks
+  assert.equal(collapseDoubleEscapedLatexCommands("\\\\infty"), "\\infty");
+  assert.equal(collapseDoubleEscapedLatexCommands("\\\\sum_i m_i"), "\\sum_i m_i");
+  assert.equal(collapseDoubleEscapedLatexCommands("11 \\\\ 15"), "11 \\\\ 15");
+  assert.equal(collapseDoubleEscapedLatexCommands("2 \\\\ 3"), "2 \\\\ 3");
+  assert.equal(collapseDoubleEscapedLatexCommands("11 \\\\\\infty"), "11 \\\\\\infty");
+  assert.equal(
+    collapseDoubleEscapedLatexCommands(
+      "\\\\begin{bmatrix} \\\\infty & 20 & 30 & 10 & 11 \\\\ 15 & \\\\infty & 16 & 4 & 2 \\\\end{bmatrix}"
+    ),
+    "\\begin{bmatrix} \\infty & 20 & 30 & 10 & 11 \\\\ 15 & \\infty & 16 & 4 & 2 \\end{bmatrix}"
+  );
+
+  // 2. Inline double-escaped commands ($\\infty$, $\\sum_i m_i$) and bare prose
+  const inftyHtml = renderMathTextToHtml(sanitizeExplanationText("Distance starts at $\\\\infty$ and total is $\\\\sum_i m_i$."));
+  assertNoErrorMarkup(inftyHtml, "double-escaped inline math");
+  assert.ok(inftyHtml.includes("katex"), "must render KaTeX for $\\\\infty$ and $\\\\sum_i m_i$");
+  const inftyVisible = inftyHtml.replace(/<annotation[\s\S]*?<\/annotation>/g, "").replace(/<[^>]+>/g, "");
+  assert.ok(inftyVisible.includes("∞"));
+  assert.ok(inftyVisible.includes("∑"));
+  assert.ok(!inftyVisible.includes("\\infty"));
+  assert.ok(!inftyVisible.includes("\\sum"));
+  assert.ok(inftyHtml.includes(">\\infty</annotation>"), "KaTeX annotation must receive single-escaped \\infty");
+  assert.ok(inftyHtml.includes(">\\sum_i m_i</annotation>"), "KaTeX annotation must receive single-escaped \\sum_i m_i");
+  assert.ok(!inftyHtml.includes("katex-display"), "inline math must stay inline");
+
+  const bareInftyHtml = renderInlineMathToHtml("Unbounded value is \\\\infty and sum is \\\\sum_i m_i.");
+  assertNoErrorMarkup(bareInftyHtml, "bare double-escaped commands");
+  assert.ok(bareInftyHtml.includes("katex"));
+  const bareInftyVisible = bareInftyHtml.replace(/<annotation[\s\S]*?<\/annotation>/g, "").replace(/<[^>]+>/g, "");
+  assert.ok(bareInftyVisible.includes("∞"));
+  assert.ok(!bareInftyVisible.includes("\\∞"));
+
+  // 3. Double-escaped bare bmatrix environment renders as display KaTeX matrix
+  const doubleMatrix =
+    "Cost matrix:\n\n\\\\begin{bmatrix} \\\\infty & 20 & 30 & 10 & 11 \\\\ 15 & \\\\infty & 16 & 4 & 2 \\\\end{bmatrix}\n\nNext step.";
+  const doubleMatrixHtml = renderMathTextToHtml(sanitizeExplanationText(doubleMatrix));
+  assertNoErrorMarkup(doubleMatrixHtml, "double-escaped bare bmatrix");
+  assert.ok(doubleMatrixHtml.includes("katex-display"), "bare matrix must render in display mode");
+  assert.ok(doubleMatrixHtml.includes("mtable"), "KaTeX must render an actual matrix table");
+  const doubleMatrixVisible = doubleMatrixHtml.replace(/<annotation[\s\S]*?<\/annotation>/g, "").replace(/<[^>]+>/g, "");
+  assert.ok(doubleMatrixVisible.includes("∞"));
+  assert.ok(!doubleMatrixVisible.includes("begin{bmatrix}"));
+  assert.ok(!doubleMatrixVisible.includes("\\∞"));
+
+  // 4. Bare single-escaped matrix & other environments, plus 11 \\\infty row break + command
+  const singleMatrix =
+    "\\begin{bmatrix} 1 & 2 \\\\ 3 & 4 \\end{bmatrix}";
+  const singleMatrixHtml = renderMathTextToHtml(sanitizeExplanationText(singleMatrix));
+  assertNoErrorMarkup(singleMatrixHtml, "bare single-escaped bmatrix");
+  assert.ok(singleMatrixHtml.includes("katex-display") && singleMatrixHtml.includes("mtable"));
+
+  const tightRowBreak =
+    "\\begin{bmatrix} 10 & 11 \\\\\\infty & 16 \\end{bmatrix}";
+  const tightRowHtml = renderMathTextToHtml(tightRowBreak);
+  assertNoErrorMarkup(tightRowHtml, "11 \\\\\\infty row break inside bmatrix");
+  assert.ok(tightRowHtml.includes("mtable"));
+  assert.ok(visibleTextOfKatex(tightRowHtml).includes("∞"));
+
+  const inlineMatrixHtml = renderInlineMathToHtml("Matrix: \\\\begin{bmatrix} \\\\infty & 1 \\\\ 2 & 3 \\\\end{bmatrix}");
+  assertNoErrorMarkup(inlineMatrixHtml, "inline renderer bare matrix");
+  assert.ok(inlineMatrixHtml.includes("katex-display") && inlineMatrixHtml.includes("mtable"));
+
+  for (const envSample of [
+    "\\begin{cases} 1 & x > 0 \\\\ 0 & x \\le 0 \\end{cases}",
+    "\\\\begin{aligned} a &= b + c \\\\ d &= \\\\infty \\\\end{aligned}",
+    "\\begin{pmatrix} 1 & 2 \\\\ 3 & 4 \\end{pmatrix}",
+    "\\begin{align*} x &= 1 \\\\ y &= 2 \\end{align*}",
+    "\\begin{array}{cc} a & b \\\\ c & d \\end{array}",
+  ]) {
+    const h = renderMathTextToHtml(envSample);
+    assertNoErrorMarkup(h, `env ${envSample.slice(0, 20)}`);
+    assert.ok(h.includes("katex-display"), `env must render display KaTeX: ${envSample.slice(0, 20)}`);
+  }
+
+  // 5. Real code spans, fenced code blocks, and Windows paths stay untouched
+  const codeSample =
+    "Escapes `\\\\theta` and `\\\\n` stay code, path C:\\Users\\ACER\\notes.pdf stays text.\n\n```latex\n\\begin{bmatrix} 1 & 2 \\\\ 3 & 4 \\end{bmatrix}\n```";
+  const codeHtml = renderMathTextToHtml(sanitizeExplanationText(codeSample));
+  assertNoErrorMarkup(codeHtml, "code stays code");
+  assert.ok(codeHtml.includes(">\\\\theta</code>"));
+  assert.ok(codeHtml.includes(">\\\\n</code>"));
+  assert.ok(codeHtml.includes("C:\\Users\\ACER\\notes.pdf"));
+  assert.ok(codeHtml.includes("<pre") && codeHtml.includes("\\begin{bmatrix} 1 &amp; 2 \\\\ 3 &amp; 4 \\end{bmatrix}"));
+
+  // 6. Plain-text fallback never emits `\∞`
+  assert.equal(formatMathFallbackPlainText("\\\\infty + \\\\sum_i"), "∞ + ∑_i");
+  assert.ok(!formatMathFallbackPlainText("\\\\infty").includes("\\"));
+}
+
+async function testLandingSessionLoadingRemoved() {
+  const cwd = process.cwd();
+  const landing = await fs.readFile(path.join(cwd, "src", "app", "page.tsx"), "utf8");
+  const dashboard = await fs.readFile(path.join(cwd, "src", "app", "dashboard", "page.tsx"), "utf8");
+  const settings = await fs.readFile(path.join(cwd, "src", "app", "settings", "page.tsx"), "utf8");
+  assert.ok(!landing.includes("Restoring session..."), "Landing page must not show 'Restoring session...'");
+  assert.ok(dashboard.includes("Restoring session..."), "Dashboard must keep 'Restoring session...'");
+  assert.ok(settings.includes("Restoring session..."), "Settings must keep 'Restoring session...'");
+}
+
 async function main() {
   testDfaBackticksAndBareMath();
   testUnfamiliarSymbolsAndSetBraces();
@@ -280,6 +382,8 @@ async function main() {
   testRealCodeStaysCode();
   testMarkdownTables();
   testInlineTargetsAndPrompts();
+  testDoubleEscapedLatexAndBareEnvironments();
+  await testLandingSessionLoadingRemoved();
   await testUiWiring();
   console.log("ALL MATH, BACKTICK, BARE LATEX, FALLBACK, TABLE & PROMPT TESTS PASSED");
 }

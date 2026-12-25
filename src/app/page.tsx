@@ -196,18 +196,6 @@ export default function LandingPage() {
     };
   }, [hydrating, setupStep]);
 
-  if (hydrating) {
-    return (
-      <div
-        className="font-sage flex min-h-screen w-full items-center justify-center gap-3"
-        style={{ background: SAGE_PALETTE.backdropGradient, color: SAGE_PALETTE.inkSoft }}
-      >
-        <Loader2 className="h-4 w-4 animate-spin" style={{ color: SAGE_PALETTE.ink }} />
-        <span className="text-xs tracking-[0.06em] uppercase">Restoring session...</span>
-      </div>
-    );
-  }
-
   const isSigningIn = authStatus === "signing_in";
   const inOnboarding = setupStep === "folder" || setupStep === "api_key";
 

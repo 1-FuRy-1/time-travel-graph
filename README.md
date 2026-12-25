@@ -1,5 +1,7 @@
 # Star Atlas — Time-Travel Knowledge Graph
 
+**Live site:** [https://staratlas-gamma.vercel.app](https://staratlas-gamma.vercel.app)
+
 **Star Atlas** turns dense lecture PDFs and scanned notes into an interactive **3D prerequisite knowledge staircase**, paired with prerequisite-aware study explanations and per-concept study chat.
 
 Instead of reading a 200-page PDF linearly and falling down jargon rabbit holes, Star Atlas extracts the hidden prerequisite graph inside your notes, marks concepts you already understand, and explains advanced topics using only what you know—flagging any missing foundations so you can step back and learn them first.

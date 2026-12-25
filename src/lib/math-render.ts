@@ -1,10 +1,64 @@
 import katex from "katex";
 
+const LATEX_ENV_NAMES =
+  "bmatrix|pmatrix|vmatrix|Bmatrix|Vmatrix|matrix|smallmatrix|aligned|align\\*?|cases|array|gather|gathered|split";
+
+const BARE_LATEX_ENV_SOURCE = `\\\\{1,2}begin\\{(?<env>${LATEX_ENV_NAMES})\\}[\\s\\S]*?\\\\{1,2}end\\{\\k<env>\\}`;
+
+/**
+ * Collapses double-escaped LaTeX commands (`\\infty` -> `\infty`, `\\begin` -> `\begin`,
+ * `\\sum_i` -> `\sum_i`) while preserving genuine LaTeX row breaks (`11 \\ 15`, `2 \\ 3`,
+ * and `11 \\\infty` -> row break `\\` + `\infty`).
+ */
+export function collapseDoubleEscapedLatexCommands(rawExpr: string): string {
+  let out = "";
+  let i = 0;
+
+  while (i < rawExpr.length) {
+    if (rawExpr[i] !== "\\") {
+      out += rawExpr[i];
+      i += 1;
+      continue;
+    }
+
+    let j = i;
+    while (j < rawExpr.length && rawExpr[j] === "\\") j += 1;
+    const count = j - i;
+    const followedByCommand = /^[A-Za-z]{2,}/.test(rawExpr.slice(j));
+
+    if (followedByCommand) {
+      if (count === 2) {
+        // Double-escaped command: `\\infty` -> `\infty`, `\\begin` -> `\begin`
+        out += "\\";
+        i = j;
+        continue;
+      }
+      if (count === 3) {
+        // Genuine row break `\\` followed directly by a command `\infty`: keep `\\\infty`
+        out += "\\\\\\";
+        i = j;
+        continue;
+      }
+      if (count === 4) {
+        // Double-escaped row break + double-escaped command -> `\\` + `\cmd`
+        out += "\\\\\\";
+        i = j;
+        continue;
+      }
+    }
+
+    out += rawExpr.slice(i, j);
+    i = j;
+  }
+
+  return out;
+}
+
 /**
  * Removes stray LLM backslash artifacts in plain prose (`\'` -> `'`, trailing `\` at line ends
- * or solo `\` on blank lines) while leaving fenced code blocks, inline code spans, and all math
- * delimiters (`$$...$$`, `\[...\]`, `$...$`, `\(...\)`) untouched so real LaTeX (`\Theta`,
- * `\frac`, `\\` in matrices) is preserved intact.
+ * or solo `\` on blank lines) while leaving fenced code blocks, inline code spans, bare LaTeX
+ * environments, and all math delimiters (`$$...$$`, `\[...\]`, `$...$`, `\(...\)`) untouched so
+ * real LaTeX (`\Theta`, `\frac`, `\\` in matrices) is preserved intact.
  */
 function stripStrayProseBackslashes(input: string): string {
   const safe = input.replaceAll("\0", "");
@@ -15,11 +69,12 @@ function stripStrayProseBackslashes(input: string): string {
     return `\0S${id}\0`;
   };
 
-  // Single left-to-right pass so code blocks and inline code win over math delimiters.
-  const protectedText = safe.replace(
-    /```[\s\S]*?```|`[^`\n]+`|\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\$[^$\n]+?\$|\\\([^\n]+?\\\)/g,
-    stash
+  // Single left-to-right pass so code blocks and inline code win over math delimiters and bare envs.
+  const protectRe = new RegExp(
+    `\`\`\`[\\s\\S]*?\`\`\`|\`[^\`\\n]+\`|\\$\\$[\\s\\S]+?\\$\\$|\\\\\\[[\\s\\S]+?\\\\\\]|\\$[^$\\n]+?\\$|\\\\\\([^\\n]+?\\\\\\)|${BARE_LATEX_ENV_SOURCE}`,
+    "g"
   );
+  const protectedText = safe.replace(protectRe, stash);
 
   const cleaned = protectedText
     .replace(/\\'/g, "'")
@@ -291,12 +346,14 @@ function getPreviousNonSpaceChar(input: string, pos: number): string {
 
 /**
  * Prepares a LaTeX math expression for KaTeX:
- * 1. Escapes unescaped `_`, `%`, `#`, `&` inside `\text{...}`-family commands (fixes `\text{max_edge}`).
- * 2. Turns bare set braces like `{0,1}` or `{q_0, q_1}` into visible `\{...\}` while preserving
+ * 1. Collapses double-escaped LaTeX commands (`\\infty` -> `\infty`, `\\begin` -> `\begin`)
+ *    while preserving genuine row breaks (`11 \\ 15`, `11 \\\infty`).
+ * 2. Escapes unescaped `_`, `%`, `#`, `&` inside `\text{...}`-family commands (fixes `\text{max_edge}`).
+ * 3. Turns bare set braces like `{0,1}` or `{q_0, q_1}` into visible `\{...\}` while preserving
  *    true LaTeX grouping braces (`\frac{a}{b}`, `x_{ij}`, `2^{n+1}`, `\text{...}`, etc.).
  */
 export function normalizeLatexForKatex(rawExpr: string): string {
-  const input = rawExpr.trim();
+  const input = collapseDoubleEscapedLatexCommands(rawExpr.trim());
   const braceStack: Array<"group" | "set"> = [];
   // Track the most recent command that expects a second `{...}` argument (e.g. \frac{a}{b})
   let pendingSecondArgDepth = -1;
@@ -348,6 +405,9 @@ export function normalizeLatexForKatex(rawExpr: string): string {
 
       let isGrouping = false;
       if (prevChar === "_" || prevChar === "^") {
+        isGrouping = true;
+      } else if (/\\begin\{array\}(?:\[[^\]]*\])?[ \t]*$/.test(out)) {
+        // Column specification braces in `\begin{array}{cc}` or `\begin{array}[t]{|c|c|}`
         isGrouping = true;
       } else if (pendingSecondArgDepth === braceStack.length && prevChar === "}") {
         isGrouping = true;
@@ -478,7 +538,7 @@ const FALLBACK_SYMBOL_MAP: Record<string, string> = {
  * KaTeX's red error markup. Preserves set braces `{0,1}` and unwraps `\text{...}` cleanly.
  */
 export function formatMathFallbackPlainText(rawExpr: string): string {
-  let s = rawExpr.trim();
+  let s = collapseDoubleEscapedLatexCommands(rawExpr.trim());
   s = s.replace(/\\(?:text|textrm|textsf|texttt|textbf|textit|textup|operatorname|mathrm|mathbf|mathit|mathsf|mathtt|mathcal|mathbb|mathfrak)\{([^{}]*)\}/g, "$1");
   s = s.replace(/\\\{/g, "{").replace(/\\\}/g, "}");
   s = s.replace(/\\([A-Za-z]+)/g, (match, cmd: string) => FALLBACK_SYMBOL_MAP[cmd] ?? match);
@@ -704,12 +764,28 @@ function tokenizeBareMath(prose: string, stash: (html: string) => string): strin
       }
     }
 
-    // 2. Skip URLs and email addresses so paths/domains never trigger bare-math detection
+    // 2. Skip URLs, Windows drive/UNC paths, and email addresses so paths/domains never trigger bare-math detection
     if (prose[i] === "h" && /^https?:\/\/\S+/i.test(prose.slice(i))) {
       const m = prose.slice(i).match(/^https?:\/\/\S+/i)!;
       out += m[0];
       i += m[0].length;
       continue;
+    }
+    if (/[A-Za-z]/.test(prose[i]) && prose[i + 1] === ":" && prose[i + 2] === "\\") {
+      const winMatch = prose.slice(i).match(/^[A-Za-z]:\\[^\s`"'()<>]*[^\s`"'()<>.,;:!?]/);
+      if (winMatch) {
+        out += winMatch[0];
+        i += winMatch[0].length;
+        continue;
+      }
+    }
+    if (prose[i] === "\\" && prose[i + 1] === "\\" && /^\\\\[A-Za-z0-9_.-]+\\[A-Za-z0-9_.-]+/.test(prose.slice(i))) {
+      const uncMatch = prose.slice(i).match(/^\\\\[^\s`"'()<>]*[^\s`"'()<>.,;:!?]/);
+      if (uncMatch) {
+        out += uncMatch[0];
+        i += uncMatch[0].length;
+        continue;
+      }
     }
     if (isWordChar(prose[i]) && (i === 0 || !isWordChar(prose[i - 1]))) {
       const emailMatch = prose.slice(i).match(/^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/);
@@ -720,12 +796,23 @@ function tokenizeBareMath(prose: string, stash: (html: string) => string): strin
       }
     }
 
-    // 3. Bare LaTeX command (`\cmd`)
-    if (prose[i] === "\\" && i + 1 < prose.length && /[A-Za-z]{2}/.test(prose.slice(i + 1, i + 3))) {
+    // 3. Bare LaTeX command (`\cmd` or double-escaped `\\cmd`)
+    const isDoubleEscapedCmd =
+      prose[i] === "\\" &&
+      prose[i + 1] === "\\" &&
+      (i === 0 || prose[i - 1] !== "\\") &&
+      /[A-Za-z]{2}/.test(prose.slice(i + 2, i + 4)) &&
+      !/^\\\\[A-Za-z0-9_.-]+\\[A-Za-z0-9_.-]+/.test(prose.slice(i));
+    const isSingleEscapedCmd =
+      prose[i] === "\\" &&
+      i + 1 < prose.length &&
+      /[A-Za-z]{2}/.test(prose.slice(i + 1, i + 3));
+
+    if (isDoubleEscapedCmd || isSingleEscapedCmd) {
       // Skip Windows drive paths like C:\Users\ACER\...
       const isWinPath =
         (i >= 2 && /[A-Za-z]:/.test(prose.slice(i - 2, i))) ||
-        /^\\[A-Za-z0-9_.-]+\\[A-Za-z0-9_.-]+/.test(prose.slice(i));
+        (!isDoubleEscapedCmd && /^\\[A-Za-z0-9_.-]+\\[A-Za-z0-9_.-]+/.test(prose.slice(i)));
       if (isWinPath) {
         out += prose[i];
         i += 1;
@@ -837,13 +924,17 @@ function tokenizeBareMath(prose: string, stash: (html: string) => string): strin
         }
 
         if (ch === "\\") {
-          if (end + 1 < prose.length && /[A-Za-z]+/.test(prose[end + 1])) {
-            let j = end + 1;
+          // Handle double-escaped commands (`\\infty`) and row-break + command (`\\\infty`)
+          let bsEnd = end;
+          while (bsEnd < prose.length && prose[bsEnd] === "\\") bsEnd += 1;
+          const bsCount = bsEnd - end;
+          if (bsEnd < prose.length && /[A-Za-z]+/.test(prose[bsEnd])) {
+            let j = bsEnd;
             while (j < prose.length && /[A-Za-z]/.test(prose[j])) j += 1;
             end = j;
             continue;
           }
-          if (end + 1 < prose.length && /[{}|_\\,;:! ]/.test(prose[end + 1])) {
+          if (bsCount === 1 && bsEnd < prose.length && /[{}|_\\,;:! ]/.test(prose[bsEnd])) {
             end += 2;
             continue;
           }
@@ -957,18 +1048,24 @@ function renderInlineWithMath(segment: string): string {
     return `\0T${id}\0`;
   };
 
-  // Pass 1: Extract explicit delimiters and backtick spans left-to-right.
+  // Pass 1: Extract explicit delimiters, bare/double-escaped LaTeX environments, and backtick spans left-to-right.
   // - Explicit math (`$...$`, `\(...\)`, inline `\[...\]`) always renders with KaTeX.
+  // - Bare `\begin{env}...\end{env}` and `\\begin{env}...\end{env}` render as display KaTeX blocks.
   // - Backtick spans render with KaTeX when they look like math (`\Sigma = {0,1}`, `q_0`,
   //   `q_2 \in F`, `\delta(s_0,a)=s_1`), and stay `<code>` for real code/pseudocode/identifiers.
+  const inlineExplicitRe = new RegExp(
+    `\`([^\`\\n]+)\`|\\$([^$\\n]+?)\\$|\\\\\\(([^\\n]+?)\\\\\\)|\\\\\\[([^\\n]+?)\\\\\\]|(?<envBlock>${BARE_LATEX_ENV_SOURCE})`,
+    "g"
+  );
   const explicitTokenized = safe.replace(
-    /`([^`\n]+)`|\$([^$\n]+?)\$|\\\(([^\n]+?)\\\)|\\\[([^\n]+?)\\\]/g,
+    inlineExplicitRe,
     (
       _m,
       code: string | undefined,
       dollarExpr: string | undefined,
       parenExpr: string | undefined,
-      bracketExpr: string | undefined
+      bracketExpr: string | undefined,
+      ...rest: unknown[]
     ) => {
       if (code !== undefined) {
         if (isLikelyMathInBackticks(code)) {
@@ -977,6 +1074,10 @@ function renderInlineWithMath(segment: string): string {
         return stash(
           `<code class="rounded bg-black/[0.06] px-1 py-0.5 font-mono text-[0.9em] text-current">${escapeHtml(code)}</code>`
         );
+      }
+      const groups = rest[rest.length - 1] as { envBlock?: string } | undefined;
+      if (groups && typeof groups === "object" && groups.envBlock) {
+        return stash(renderLatex(groups.envBlock, true));
       }
       const expr = dollarExpr ?? parenExpr ?? bracketExpr ?? "";
       return stash(renderLatex(expr, false));
@@ -1240,10 +1341,12 @@ export function renderMathTextToHtml(input: string): string {
   if (!input) return "";
 
   const parts: string[] = [];
-  // Single left-to-right pass so fenced code blocks and inline code spans are never
-  // interpreted as display math.
-  const blockRegex =
-    /```(?:[^\n`]*)\r?\n([\s\S]*?)```|```([\s\S]*?)```|`[^`\n]+`|\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]/g;
+  // Single left-to-right pass so fenced code blocks, inline code spans, and inline math
+  // are never split or interpreted as display environments.
+  const blockRegex = new RegExp(
+    `\`\`\`(?:[^\\n\`]*)\\r?\\n([\\s\\S]*?)\`\`\`|\`\`\`([\\s\\S]*?)\`\`\`|\`[^\`\\n]+\`|\\$\\$([\\s\\S]+?)\\$\\$|\\\\\\[([\\s\\S]+?)\\\\\\]|\\$[^$\\n]+?\\$|\\\\\\([^\\n]+?\\\\\\)|(?<envBlock>${BARE_LATEX_ENV_SOURCE})`,
+    "g"
+  );
   let proseStart = 0;
   let match: RegExpExecArray | null;
 
@@ -1252,13 +1355,15 @@ export function renderMathTextToHtml(input: string): string {
     const fencedInline = match[2];
     const dollarBlock = match[3];
     const bracketBlock = match[4];
+    const envBlock = match.groups?.envBlock;
 
-    // Leave inline code inside the current prose buffer for renderInlineWithMath.
+    // Leave inline code and inline math inside the current prose buffer for renderInlineWithMath.
     if (
       fencedWithNewline === undefined &&
       fencedInline === undefined &&
       dollarBlock === undefined &&
-      bracketBlock === undefined
+      bracketBlock === undefined &&
+      envBlock === undefined
     ) {
       continue;
     }
@@ -1273,7 +1378,7 @@ export function renderMathTextToHtml(input: string): string {
         `<pre class="my-2 overflow-x-auto rounded-lg bg-black/5 px-3 py-2 font-mono text-[0.88em]"><code>${escapeHtml(code)}</code></pre>`
       );
     } else {
-      const expr = dollarBlock ?? bracketBlock ?? "";
+      const expr = dollarBlock ?? bracketBlock ?? envBlock ?? "";
       parts.push(`<div class="my-3 overflow-x-auto">${renderLatex(expr, true)}</div>`);
     }
 
