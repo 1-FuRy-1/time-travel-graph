@@ -6,7 +6,7 @@ import { SAGE_PALETTE } from "@/styles/sage-tokens";
 export const metadata: Metadata = {
   title: "Terms & Privacy — Star Atlas",
   description:
-    "How Star Atlas stores files in your Google Drive, caches processed content on the server, sends data to Google's Gemini API and Groq, and handles API keys.",
+    "Eligibility, availability, Google Drive storage, Upstash Redis 30-day shared cache, Vercel hosting, Gemini and Groq BYOK data handling, and API key storage for Star Atlas.",
 };
 
 export default function TermsPage() {
@@ -50,25 +50,51 @@ export default function TermsPage() {
             How Star Atlas handles your data
           </h1>
           <p className="text-sm leading-relaxed" style={{ color: SAGE_PALETTE.inkSoft }}>
-            This page describes what Star Atlas currently stores, caches, and sends to external
-            services. Please read it before using the app.
+            This page describes eligibility, regional availability, and what Star Atlas currently
+            stores, caches, and sends to external services. Please read it before using the app.
           </p>
         </div>
 
         <div className="mt-10 space-y-10 text-[14.5px] leading-[1.7]" style={{ color: SAGE_PALETTE.inkSoft }}>
           <section className="space-y-3">
             <h2 className="text-lg font-semibold tracking-tight" style={{ color: SAGE_PALETTE.ink }}>
-              1. What is saved in your Google Drive
+              1. Eligibility &amp; regional availability
+            </h2>
+            <ul className="list-disc space-y-1.5 pl-5">
+              <li>
+                <strong style={{ color: SAGE_PALETTE.ink }}>18+ only:</strong> You must be{" "}
+                <strong style={{ color: SAGE_PALETTE.ink }}>18 years of age or older</strong> to use
+                Star Atlas. This matches the minimum age requirements of both Google&apos;s Gemini
+                API and GroqCloud. Do not use Star Atlas if you are under 18.
+              </li>
+              <li>
+                <strong style={{ color: SAGE_PALETTE.ink }}>Not available in EEA, UK, or Switzerland:</strong>{" "}
+                Star Atlas is{" "}
+                <strong style={{ color: SAGE_PALETTE.ink }}>
+                  not available in the European Economic Area (EEA), the United Kingdom (UK), or
+                  Switzerland
+                </strong>
+                . Do not use Star Atlas from those regions.
+              </li>
+            </ul>
+          </section>
+
+          <section className="space-y-3">
+            <h2 className="text-lg font-semibold tracking-tight" style={{ color: SAGE_PALETTE.ink }}>
+              2. Hosting &amp; what is saved in your Google Drive
             </h2>
             <p>
-              Star Atlas has no document database of its own. Using Google&apos;s{" "}
-              <code className="text-[13px]">drive.file</code> scope (access only to files you create
-              or pick with Star Atlas), the app saves the following inside the folder you choose:
+              Star Atlas is hosted on <strong style={{ color: SAGE_PALETTE.ink }}>Vercel</strong> and
+              has <strong style={{ color: SAGE_PALETTE.ink }}>no user or document database</strong>{" "}
+              of its own. Using Google&apos;s{" "}
+              <code className="text-[13px]">drive.file</code> scope (required — access only to
+              files you create or pick with Star Atlas), the app saves your study data inside the
+              folder you choose in your own Google Drive:
             </p>
             <ul className="list-disc space-y-1.5 pl-5">
               <li>
-                <code className="text-[13px]">index.json</code> — your dashboard list of graphs and
-                counts.
+                <code className="text-[13px]">index.json</code> — your dashboard list of folders,
+                graphs, and counts.
               </li>
               <li>
                 <code className="text-[13px]">graph_&lt;id&gt;.json</code> — extracted text chunks,
@@ -102,15 +128,20 @@ export default function TermsPage() {
                 lost. The main Star Atlas folder is never trashed or renamed by Star Atlas.
               </li>
             </ul>
+            <p>
+              Separately, if you opt in to remember your API keys, Star Atlas uses Google&apos;s
+              optional <code className="text-[13px]">drive.appdata</code> scope (see Section 8).
+            </p>
           </section>
 
           <section className="space-y-3">
             <h2 className="text-lg font-semibold tracking-tight" style={{ color: SAGE_PALETTE.ink }}>
-              2. Shared server cache (including names and emails printed in PDFs)
+              3. Shared cache &amp; rate limiting (Upstash Redis, 30-day expiry)
             </h2>
             <p>
               To avoid repeat AI processing and speed up retries, the Star Atlas server stores a
-              shared cache on disk containing:
+              shared cache in <strong style={{ color: SAGE_PALETTE.ink }}>Upstash Redis</strong>{" "}
+              (with one Redis key per entry) containing:
             </p>
             <ul className="list-disc space-y-1.5 pl-5">
               <li>Transcribed text from scanned/handwritten PDF pages (OCR cache).</li>
@@ -126,39 +157,48 @@ export default function TermsPage() {
               verbatim text from uploaded PDFs,{" "}
               <strong style={{ color: SAGE_PALETTE.ink }}>
                 any names, email addresses, or other personal details printed inside a PDF are
-                saved in this shared server cache.
+                saved in this shared cache.
               </strong>{" "}
-              Do not upload PDFs containing sensitive personal information you do not want cached.
+              Do not upload PDFs containing personal, confidential, or sensitive information.
             </p>
             <p>
-              Cache entries are keyed by server-computed SHA-256 hashes and are reused only when a
-              request has identical content (for merge, version-2 hashes cover the inputs that
-              affect the result; for explanations, version-3 hashes cover the provider, model,
-              prompt version, prerequisites, source excerpts, and Wikipedia summary).{" "}
+              Cache entries are keyed by server-computed SHA-256 hashes (
+              <code className="text-[13px]">cache:&lt;namespace&gt;:&lt;sha256&gt;</code>) and are
+              reused only when a request has identical content (merge keys cover version-2 inputs;
+              explanation keys cover version-3 inputs including provider, model, prompt version,
+              prerequisites, source excerpts, and Wikipedia summary).{" "}
               <strong style={{ color: SAGE_PALETTE.ink }}>
                 Study chat messages are never stored in the shared server cache.
               </strong>{" "}
-              The shared cache does{" "}
-              <strong style={{ color: SAGE_PALETTE.ink }}>not</strong> store your Google OAuth
-              token, your Gemini or Groq API keys, your Google account ID/email, or your Drive
-              folder/file IDs.
+              The shared cache does <strong style={{ color: SAGE_PALETTE.ink }}>not</strong> store
+              your Google OAuth token, your Gemini or Groq API keys, your Google account ID/email,
+              or your Drive folder/file IDs.
             </p>
             <p>
-              <strong style={{ color: SAGE_PALETTE.ink }}>Retention:</strong> There is currently no
-              automatic expiry for server cache files. Cached entries remain on the server until
-              they are deleted manually.
+              <strong style={{ color: SAGE_PALETTE.ink }}>Retention:</strong> Every cached entry in
+              Upstash Redis{" "}
+              <strong style={{ color: SAGE_PALETTE.ink }}>expires automatically after 30 days</strong>{" "}
+              (2,592,000 seconds).
+            </p>
+            <p>
+              <strong style={{ color: SAGE_PALETTE.ink }}>Rate limiting:</strong> To prevent abuse,
+              the server stores short-lived rate-limit counters in Upstash Redis using SHA-256
+              hashes of your API key and client IP address (never raw keys or raw IP addresses).
+              These counters expire automatically after 65 seconds. In local development without
+              Redis configured, the app falls back to local JSON cache files and an in-memory rate
+              limiter.
             </p>
           </section>
 
           <section className="space-y-3">
             <h2 className="text-lg font-semibold tracking-tight" style={{ color: SAGE_PALETTE.ink }}>
-              3. Content sent to Google&apos;s Gemini API, Groq, and Wikipedia
+              4. Content sent to Google&apos;s Gemini API, Groq, and Wikipedia
             </h2>
             <p>
               Every AI request is routed through the Star Atlas backend using your own API keys sent
               in request headers (<code className="text-[13px]">x-user-api-key</code> for Gemini and{" "}
               <code className="text-[13px]">x-user-groq-key</code> for Groq). Our server does not
-              store or log your raw API keys. Depending on the action, the server currently sends:
+              store or log your raw API keys. Depending on the action, the server sends:
             </p>
             <ul className="list-disc space-y-1.5 pl-5">
               <li>
@@ -199,22 +239,22 @@ export default function TermsPage() {
                 Gemini instead.
               </li>
               <li>
-                <strong style={{ color: SAGE_PALETTE.ink }}>Groq key verification:</strong> a
-                zero-token <code className="text-[13px]">GET /openai/v1/models</code> request with
-                your key in the <code className="text-[13px]">Authorization: Bearer</code> header.
+                <strong style={{ color: SAGE_PALETTE.ink }}>Key verification:</strong> lightweight
+                model-lookup requests (a metadata lookup for Gemini and a zero-token{" "}
+                <code className="text-[13px]">GET /openai/v1/models</code> request for Groq).
               </li>
             </ul>
             <p>
               For concepts marked as external foundations, the server also sends the concept&apos;s
               lookup title to Wikipedia&apos;s public API to retrieve a short summary. For
-              temporary rate limiting and per-minute pacing, the server holds only an in-memory
-              SHA-256 hash of each API key; it is not written to disk or logged.
+              per-minute Gemini request pacing, the server holds only an in-memory SHA-256 hash of
+              the Gemini key; it is not written to disk or logged.
             </p>
           </section>
 
           <section className="space-y-3">
             <h2 className="text-lg font-semibold tracking-tight" style={{ color: SAGE_PALETTE.ink }}>
-              4. Gemini free-tier data use and human review
+              5. Gemini API data use (required BYOK)
             </h2>
             <p>
               Under Google&apos;s{" "}
@@ -227,29 +267,33 @@ export default function TermsPage() {
               >
                 Gemini API Additional Terms of Service
               </a>
-              , services offered free of charge (such as unpaid quota in the Gemini API / Google AI
-              Studio) are treated as &ldquo;Unpaid Services.&rdquo; When using Unpaid Services
-              outside Google&apos;s regional exceptions (the EEA, Switzerland, and the UK):
+              , how Google handles submitted content (PDF text, scanned page images, concept graphs,
+              and prompts/responses) depends on whether your API key is on an Unpaid (free) or Paid
+              project:
             </p>
             <ul className="list-disc space-y-1.5 pl-5">
               <li>
-                Google uses the content you submit and generated responses to provide, improve, and
-                develop Google products, services, and machine learning technologies.
-              </li>
-              <li>
+                <strong style={{ color: SAGE_PALETTE.ink }}>Free / unpaid Gemini API keys:</strong>{" "}
+                Google may use submitted content and generated responses to provide, improve, and
+                develop Google products, services, and machine learning technologies, and{" "}
                 <strong style={{ color: SAGE_PALETTE.ink }}>
-                  Human reviewers may read, annotate, and process your API inputs and outputs.
+                  human reviewers may read, annotate, and process it
                 </strong>{" "}
-                Google states that it disconnects this data from your Google Account, API key, and
-                Cloud project before reviewers see or annotate it.
+                (Google states it disconnects this data from your Google Account, API key, and
+                Cloud project before reviewers see it).{" "}
+                <strong style={{ color: SAGE_PALETTE.ink }}>
+                  Do not upload personal, confidential, or sensitive information.
+                </strong>
               </li>
               <li>
-                Google advises not submitting sensitive, confidential, or personal information to
-                Unpaid Services.
+                <strong style={{ color: SAGE_PALETTE.ink }}>Paid Gemini API projects:</strong>{" "}
+                Keys linked to an active Google Cloud billing account are governed by Google&apos;s{" "}
+                <strong style={{ color: SAGE_PALETTE.ink }}>Paid Services</strong> data terms,
+                under which Google does not use your prompts or responses to improve its models.
               </li>
             </ul>
             <p>
-              For full details and regional rules, see the{" "}
+              Read the{" "}
               <a
                 href="https://ai.google.dev/gemini-api/terms"
                 target="_blank"
@@ -285,28 +329,30 @@ export default function TermsPage() {
 
           <section className="space-y-3">
             <h2 className="text-lg font-semibold tracking-tight" style={{ color: SAGE_PALETTE.ink }}>
-              5. Groq API data use, privacy, and age requirement
+              6. GroqCloud API data use (BYOK)
             </h2>
             <p>
-              Star Atlas calls Groq to verify your key (
-              <code className="text-[13px]">GET /openai/v1/models</code>, which uses zero model
-              tokens), to generate study explanations, and to answer study chat questions (sending
-              the graph&apos;s concept list, relevant trimmed PDF source excerpts, recent chat
-              messages, and your question — never stored in our server cache). When Groq is
-              rate-limited, unavailable, times out, returns an unusable response, or no Groq key is
-              supplied, explanations and study chat automatically fall back to Gemini (see Section
-              4). Under Groq&apos;s legal documentation:
+              Star Atlas prompts for a Groq API key at setup to generate explanations and study chat
+              replies (if Groq is unavailable, rate-limited, times out, returns an unusable
+              response, or no Groq key is supplied, requests fall back to Gemini — see Section 5).
+              Under GroqCloud&apos;s current documentation and legal terms:
             </p>
             <ul className="list-disc space-y-1.5 pl-5">
               <li>
-                By default, standard Groq API inference inputs and outputs are not retained and are
-                not used to train models. Groq states it may temporarily log inputs/outputs for up
-                to 30 days strictly to troubleshoot errors or investigate abuse (unless Zero Data
-                Retention is enabled in Data Controls).
+                Groq does <strong style={{ color: SAGE_PALETTE.ink }}>not</strong> train models on
+                your API inputs or outputs without permission and does not routinely retain standard
+                inference content.
+              </li>
+              <li>
+                Groq may temporarily log inputs and outputs for up to{" "}
+                <strong style={{ color: SAGE_PALETTE.ink }}>30 days</strong> strictly for
+                reliability troubleshooting or abuse monitoring, unless you enable{" "}
+                <strong style={{ color: SAGE_PALETTE.ink }}>Zero Data Retention (ZDR)</strong> in
+                your GroqCloud Data Controls.
               </li>
               <li>
                 You must be <strong style={{ color: SAGE_PALETTE.ink }}>18 years of age or older</strong>{" "}
-                to use GroqCloud / Groq Cloud Services.
+                to use GroqCloud services.
               </li>
             </ul>
             <p>
@@ -320,7 +366,7 @@ export default function TermsPage() {
               >
                 Groq Privacy Policy
               </a>{" "}
-              (website, account, and metadata) and{" "}
+              and{" "}
               <a
                 href="https://console.groq.com/docs/legal"
                 target="_blank"
@@ -328,40 +374,18 @@ export default function TermsPage() {
                 className="font-medium underline underline-offset-4"
                 style={{ color: SAGE_PALETTE.ink }}
               >
-                Groq Cloud Legal Documentation
+                GroqCloud Legal Documentation
               </a>{" "}
-              (Groq Services Agreement, Acceptable Use Policy, and DPA) for full details.
+              for full details.
             </p>
           </section>
 
           <section className="space-y-3">
             <h2 className="text-lg font-semibold tracking-tight" style={{ color: SAGE_PALETTE.ink }}>
-              6. Gemini age requirement (18+)
+              7. API keys &amp; billing responsibility
             </h2>
             <p>
-              Google&apos;s{" "}
-              <a
-                href="https://ai.google.dev/gemini-api/terms"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="font-medium underline underline-offset-4"
-                style={{ color: SAGE_PALETTE.ink }}
-              >
-                Gemini API Additional Terms of Service
-              </a>{" "}
-              state that you must be{" "}
-              <strong style={{ color: SAGE_PALETTE.ink }}>18 years of age or older</strong> to use
-              the Gemini API, and API clients must not be directed toward or likely to be accessed
-              by individuals under 18. Do not use Star Atlas if you are under 18.
-            </p>
-          </section>
-
-          <section className="space-y-3">
-            <h2 className="text-lg font-semibold tracking-tight" style={{ color: SAGE_PALETTE.ink }}>
-              7. Use keys from projects with no billing
-            </h2>
-            <p>
-              Star Atlas is intended to be used with free-tier keys created in{" "}
+              Star Atlas is intended for use with free-tier keys created in{" "}
               <a
                 href="https://aistudio.google.com/apikey"
                 target="_blank"
@@ -382,9 +406,9 @@ export default function TermsPage() {
                 Groq Console
               </a>
               . Use keys from projects with{" "}
-              <strong style={{ color: SAGE_PALETTE.ink }}>no billing account linked</strong> so you
-              cannot incur unexpected API charges. You are responsible for any usage, quotas, or
-              charges associated with the API keys you provide. See Google&apos;s{" "}
+              <strong style={{ color: SAGE_PALETTE.ink }}>no billing account linked</strong> if you
+              want to avoid unexpected API charges. You are responsible for any usage, quotas,
+              billing settings, or charges associated with the API keys you supply. See Google&apos;s{" "}
               <a
                 href="https://ai.google.dev/gemini-api/docs/billing"
                 target="_blank"
@@ -470,13 +494,13 @@ export default function TermsPage() {
 
           <section className="space-y-3">
             <h2 className="text-lg font-semibold tracking-tight" style={{ color: SAGE_PALETTE.ink }}>
-              9. AI answers can be wrong
+              9. AI accuracy &amp; study disclaimer
             </h2>
             <p>
               OCR transcriptions, extracted prerequisite graphs, explanations, and study chat
               replies are generated by AI models and may contain errors, missing steps, or
-              inaccuracies. Always double-check important formulas, definitions, and claims against
-              your own notes and primary course materials.
+              inaccuracies. Always verify important formulas, definitions, and claims against your
+              own notes and official course materials.
             </p>
           </section>
         </div>
