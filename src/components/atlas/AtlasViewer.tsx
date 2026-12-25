@@ -167,7 +167,13 @@ export function AtlasViewer({
     };
   }, []);
 
-  const layout = useMemo(() => computeStaircaseLayout(doc), [doc]);
+  // Depend strictly on graph identity & structure (never `doc` or `explanationCache`),
+  // so generating/saving an explanation never rebuilds layout or restarts the intro animation.
+  const layout = useMemo(
+    () => computeStaircaseLayout(doc),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [doc.id, doc.graph, doc.chunks]
+  );
   const understoodSet = useMemo(() => new Set(understoodIds), [understoodIds]);
 
   const chunksById = useMemo(() => {

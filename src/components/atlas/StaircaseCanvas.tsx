@@ -14,6 +14,7 @@ import {
   type StaircaseNodeLayout,
   type StaircaseTileData,
 } from "@/lib/staircase-layout";
+import { clampCameraPan, computeZoomLimits } from "@/lib/staircase-zoom";
 import type { ConceptEdge, StoredDocument } from "@/types/graph";
 
 interface StaircaseCanvasProps {
@@ -231,6 +232,7 @@ interface CameraGoal {
   az: number;
   pol: number;
   zoom: number;
+  targetX: number;
   targetY: number;
   targetZ: number;
   dist: number;
@@ -364,7 +366,7 @@ function solveFittedCamera(
     targetZ = Math.max(layout.minZ + 12, layout.maxZ - 14);
   }
 
-  return { az, pol, zoom: 1, targetY, targetZ, dist };
+  return { az, pol, zoom: 1, targetX: 0, targetY, targetZ, dist };
 }
 
 interface StarPickResult {
@@ -574,18 +576,32 @@ function StaircaseInner({
   }, [camCurrentRef, camTargetRef, fittedCamRef, layout, size.height, size.width, userMovedCamRef]);
 
   // Glide view position smoothly so the selected star sits near the middle of the pane.
-  // Moves ONLY (targetY, targetZ) — keeps zoom, dist, az, and pol untouched!
+  // Moves ONLY position (targetX on large graphs, targetY, targetZ) — keeps zoom, dist, az, and pol untouched!
   // Smooth & interruptible via useFrame damping; instant jump for reduced motion.
   useEffect(() => {
     ensureNodeVisibleRef.current = (nodeId: string) => {
       const node = layout.byId[nodeId];
       if (!node) return;
       userMovedCamRef.current = true;
-      camTargetRef.current.targetY = Math.max(layout.minPanY, Math.min(layout.maxPanY, node.y));
-      camTargetRef.current.targetZ = Math.max(layout.minZ - 2, Math.min(layout.maxZ + 2, node.z));
+      const clamped = clampCameraPan({
+        targetX: node.x,
+        targetY: node.y,
+        targetZ: node.z,
+        minX: layout.minX,
+        maxX: layout.maxX,
+        minPanY: layout.minPanY,
+        maxPanY: layout.maxPanY,
+        minZ: layout.minZ,
+        maxZ: layout.maxZ,
+        nodeCount: layout.nodes.length,
+      });
+      camTargetRef.current.targetX = clamped.targetX;
+      camTargetRef.current.targetY = clamped.targetY;
+      camTargetRef.current.targetZ = clamped.targetZ;
       if (reducedMotionRef.current) {
-        camCurrentRef.current.targetY = camTargetRef.current.targetY;
-        camCurrentRef.current.targetZ = camTargetRef.current.targetZ;
+        camCurrentRef.current.targetX = clamped.targetX;
+        camCurrentRef.current.targetY = clamped.targetY;
+        camCurrentRef.current.targetZ = clamped.targetZ;
       }
     };
 
@@ -675,7 +691,7 @@ function StaircaseInner({
       introDoneRef.current = false;
     }
 
-    // Damped camera orbit + vertical pan
+    // Damped camera orbit + pan
     const k = calm ? 1 : 1 - Math.exp(-7 * dt);
     const cur = camCurrentRef.current;
     const tgt = camTargetRef.current;
@@ -683,16 +699,17 @@ function StaircaseInner({
     cur.pol += (tgt.pol - cur.pol) * k;
     cur.zoom += (tgt.zoom - cur.zoom) * k;
     cur.dist += (tgt.dist - cur.dist) * k;
+    cur.targetX += (tgt.targetX - cur.targetX) * k;
     cur.targetY += (tgt.targetY - cur.targetY) * k;
     cur.targetZ += (tgt.targetZ - cur.targetZ) * k;
 
     const dist = cur.dist * cur.zoom;
     camera.position.set(
-      Math.sin(cur.az) * Math.cos(cur.pol) * dist,
+      cur.targetX + Math.sin(cur.az) * Math.cos(cur.pol) * dist,
       cur.targetY + Math.sin(cur.pol) * dist,
       cur.targetZ + Math.cos(cur.az) * Math.cos(cur.pol) * dist
     );
-    camera.lookAt(0, cur.targetY, cur.targetZ);
+    camera.lookAt(cur.targetX, cur.targetY, cur.targetZ);
 
     const fly = smoothEase((t - 2.05) / 1.35);
 
@@ -734,6 +751,7 @@ function StaircaseInner({
     const forceAllLabels = layout.nodes.length <= 25;
     const showAllIfNoOverlap = layout.nodes.length <= 60;
     const anchor = selectedNodeId ? layout.byId[selectedNodeId] : null;
+    const anchorX = anchor ? anchor.x : cur.targetX;
     const anchorY = anchor ? anchor.y : cur.targetY;
     const anchorZ = anchor ? anchor.z : cur.targetZ;
 
@@ -868,8 +886,13 @@ function StaircaseInner({
         if (!forceAllLabels) {
           if (!isSel && !isHov && !isPath) {
             if (!showAllIfNoOverlap) {
-              const dAnchor = Math.hypot(n.x, n.y - anchorY, n.z - anchorZ);
-              if (dAnchor > 9.5) continue;
+              const dAnchor = Math.hypot(n.x - anchorX, n.y - anchorY, n.z - anchorZ);
+              const dCameraTarget = Math.hypot(
+                n.x - cur.targetX,
+                n.y - cur.targetY,
+                n.z - cur.targetZ
+              );
+              if (Math.min(dAnchor, dCameraTarget) > 9.5) continue;
             }
           }
         }
@@ -1092,6 +1115,7 @@ export function StaircaseCanvas({
       az: 0,
       pol: layout.defaultPolar,
       zoom: 1,
+      targetX: 0,
       targetY: layout.center[1],
       targetZ: layout.center[2],
       dist: Math.max(layout.maxRowWidth, layout.totalHeight) * 2.2 + 12,
@@ -1103,6 +1127,7 @@ export function StaircaseCanvas({
   const camTargetRef = useRef<CameraGoal>({ ...defaultCam });
   const fittedCamRef = useRef<CameraGoal>({ ...defaultCam });
   const userMovedCamRef = useRef(false);
+  const lastIntroGraphIdRef = useRef<string | null>(null);
   const pickStarAtClientRef = useRef<
     ((clientX: number, clientY: number, radius?: number) => StarPickResult | null) | null
   >(null);
@@ -1113,11 +1138,15 @@ export function StaircaseCanvas({
   const labelRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const stageRef = useRef<HTMLDivElement | null>(null);
 
+  // Play the intro ONLY when a graph first opens (doc.id changes) or when Replay intro is clicked.
+  // Explanation saves, progress toggles, or re-renders must never restart the intro or reset zoom/position.
   useEffect(() => {
+    if (lastIntroGraphIdRef.current === doc.id) return;
+    lastIntroGraphIdRef.current = doc.id;
     userMovedCamRef.current = false;
     timeRef.current = reducedMotionRef.current ? 99 : 0;
     setIntroActive(!reducedMotionRef.current);
-  }, [layout]);
+  }, [doc.id]);
 
   // Frame the selected concept when picked from Search / List (never shifting an already-visible star out of view!)
   const lastFocusRef = useRef(0);
@@ -1153,19 +1182,27 @@ export function StaircaseCanvas({
     (dir: 1 | -1) => {
       const stepY = 2.8;
       const stepZ = -5.2;
-      const nextY = Math.max(
-        layout.minPanY,
-        Math.min(layout.maxPanY, camTargetRef.current.targetY + dir * stepY)
-      );
-      const ratio = nextY !== camTargetRef.current.targetY ? (nextY - camTargetRef.current.targetY) / stepY : 0;
+      const panScale = Math.max(0.35, Math.min(1, (camCurrentRef.current.dist * camCurrentRef.current.zoom) / 48));
+      const nextY = camTargetRef.current.targetY + dir * stepY * panScale;
+      const nextZ = camTargetRef.current.targetZ + dir * stepZ * panScale;
+      const clamped = clampCameraPan({
+        targetX: camTargetRef.current.targetX,
+        targetY: nextY,
+        targetZ: nextZ,
+        minX: layout.minX,
+        maxX: layout.maxX,
+        minPanY: layout.minPanY,
+        maxPanY: layout.maxPanY,
+        minZ: layout.minZ,
+        maxZ: layout.maxZ,
+        nodeCount: layout.nodes.length,
+      });
       userMovedCamRef.current = true;
-      camTargetRef.current.targetY = nextY;
-      camTargetRef.current.targetZ = Math.max(
-        layout.minZ - 2,
-        Math.min(layout.maxZ + 2, camTargetRef.current.targetZ + ratio * stepZ)
-      );
+      camTargetRef.current.targetX = clamped.targetX;
+      camTargetRef.current.targetY = clamped.targetY;
+      camTargetRef.current.targetZ = clamped.targetZ;
     },
-    [layout.maxPanY, layout.maxZ, layout.minPanY, layout.minZ]
+    [layout.maxPanY, layout.maxX, layout.maxZ, layout.minPanY, layout.minX, layout.minZ, layout.nodes.length]
   );
 
   useEffect(() => {
@@ -1217,9 +1254,13 @@ export function StaircaseCanvas({
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       userMovedCamRef.current = true;
+      const { minZoom, maxZoom } = computeZoomLimits(
+        layout.nodes.length,
+        fittedCamRef.current.dist
+      );
       camTargetRef.current.zoom = Math.max(
-        0.42,
-        Math.min(1.9, camTargetRef.current.zoom * (1 + e.deltaY * 0.001))
+        minZoom,
+        Math.min(maxZoom, camTargetRef.current.zoom * (1 + e.deltaY * 0.001))
       );
     };
     const onContext = (e: MouseEvent) => e.preventDefault();
@@ -1229,7 +1270,7 @@ export function StaircaseCanvas({
       el.removeEventListener("wheel", onWheel);
       el.removeEventListener("contextmenu", onContext);
     };
-  }, []);
+  }, [layout.nodes.length]);
 
   // Drag + reliable click selection via direct raycast (logs hit diagnostics in dev console)
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -1248,10 +1289,30 @@ export function StaircaseCanvas({
       moved += Math.abs(dx) + Math.abs(dy);
       if (moved > 6) userMovedCamRef.current = true;
       if (isPan) {
-        const nextY = camTargetRef.current.targetY + dy * 0.04;
-        const nextZ = camTargetRef.current.targetZ - dy * 0.075;
-        camTargetRef.current.targetY = Math.max(layout.minPanY, Math.min(layout.maxPanY, nextY));
-        camTargetRef.current.targetZ = Math.max(layout.minZ - 2, Math.min(layout.maxZ + 2, nextZ));
+        const panScale = Math.max(
+          0.25,
+          Math.min(1.4, (camCurrentRef.current.dist * camCurrentRef.current.zoom) / 48)
+        );
+        const cosAz = Math.cos(camCurrentRef.current.az);
+        const sinAz = Math.sin(camCurrentRef.current.az);
+        const clamped = clampCameraPan({
+          targetX: camTargetRef.current.targetX - dx * 0.045 * panScale * cosAz,
+          targetY: camTargetRef.current.targetY + dy * 0.04 * panScale,
+          targetZ:
+            camTargetRef.current.targetZ -
+            dy * 0.075 * panScale +
+            dx * 0.045 * panScale * sinAz,
+          minX: layout.minX,
+          maxX: layout.maxX,
+          minPanY: layout.minPanY,
+          maxPanY: layout.maxPanY,
+          minZ: layout.minZ,
+          maxZ: layout.maxZ,
+          nodeCount: layout.nodes.length,
+        });
+        camTargetRef.current.targetX = clamped.targetX;
+        camTargetRef.current.targetY = clamped.targetY;
+        camTargetRef.current.targetZ = clamped.targetZ;
       } else {
         camTargetRef.current.az = Math.max(-0.85, Math.min(0.85, camTargetRef.current.az - dx * 0.005));
         camTargetRef.current.pol = Math.max(0.24, Math.min(1.18, camTargetRef.current.pol + dy * 0.004));
