@@ -14,7 +14,7 @@ import {
 } from "@/lib/rate-limit";
 import { MergeRequestSchema } from "@/types/drive";
 
-export const maxDuration = 60;
+export const maxDuration = 180;
 
 export async function POST(req: NextRequest) {
   const userApiKey = getRequiredUserApiKey(req);
@@ -25,7 +25,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const rate = checkBurstRateLimit(req, "merge");
+  const rate = await checkBurstRateLimit(req, "merge");
   if (!rate.allowed) {
     return NextResponse.json(
       { code: "RATE_LIMITED", error: "Too many merge requests. Please slow down." },

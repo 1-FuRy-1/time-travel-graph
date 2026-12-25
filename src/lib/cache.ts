@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { formatSafeErrorName, getRedisClient } from "@/lib/redis";
 import { storage } from "@/lib/storage";
 import type { ConceptGraph, DocumentChunk, ExplainResponse, MergePlan } from "@/types/graph";
 
@@ -7,18 +8,34 @@ const EXTRACT_CACHE_KEY = "cache-extract";
 const MERGE_CACHE_KEY = "cache-merge";
 const EXPLAIN_CACHE_KEY = "cache-explain";
 
+/** 30 days in seconds for every shared Redis cache entry. */
+export const CACHE_TTL_SECONDS = 30 * 24 * 60 * 60; // 2_592_000
+
 export const MERGE_CACHE_VERSION = 2;
 export const EXPLAIN_CACHE_VERSION = 3;
+
+export type CacheNamespace = "ocr" | "extract" | "merge" | "explain";
 
 export interface CachedExtractionEntry {
   graph: ConceptGraph;
   chunks: DocumentChunk[];
 }
 
-type OcrCacheMap = Record<string, string>;
-type ExtractCacheMap = Record<string, CachedExtractionEntry>;
-type MergeCacheMap = Record<string, MergePlan>;
-type ExplainCacheMap = Record<string, ExplainResponse>;
+type CacheMap<T> = Record<string, T>;
+
+const LOCAL_FILE_KEY_BY_NAMESPACE: Record<CacheNamespace, string> = {
+  ocr: OCR_CACHE_KEY,
+  extract: EXTRACT_CACHE_KEY,
+  merge: MERGE_CACHE_KEY,
+  explain: EXPLAIN_CACHE_KEY,
+};
+
+let warnedMissingProdRedis = false;
+
+/** Builds the single-entry Redis key pattern: `cache:<namespace>:<sha256>`. */
+export function buildRedisCacheKey(namespace: CacheNamespace, cacheKey: string): string {
+  return `cache:${namespace}:${cacheKey}`;
+}
 
 /**
  * Computes a server-side SHA-256 hex digest from raw bytes or UTF-8 text.
@@ -77,60 +94,153 @@ export function computeExplainCacheKey(payload: ExplainCacheKeyPayload): string 
   return sha256Hex(`explain:v${EXPLAIN_CACHE_VERSION}\n${canonicalJson(payload)}`);
 }
 
+function shouldSkipLocalCacheInProd(): boolean {
+  if (process.env.NODE_ENV !== "production") {
+    return false;
+  }
+  if (!warnedMissingProdRedis) {
+    warnedMissingProdRedis = true;
+    console.warn("[cache] Upstash Redis is not configured in production; skipping shared cache.");
+  }
+  return true;
+}
+
+async function readCacheEntry<T>(namespace: CacheNamespace, cacheKey: string): Promise<T | null> {
+  const redis = getRedisClient();
+  if (redis) {
+    try {
+      const value = await redis.get<T>(buildRedisCacheKey(namespace, cacheKey));
+      return value ?? null;
+    } catch (error) {
+      console.warn(
+        `[cache] Redis read failed namespace=${namespace} err=${formatSafeErrorName(error)}`
+      );
+      return null;
+    }
+  }
+
+  if (shouldSkipLocalCacheInProd()) {
+    return null;
+  }
+
+  try {
+    const cache = await storage.readJson<CacheMap<T>>(LOCAL_FILE_KEY_BY_NAMESPACE[namespace], {});
+    return cache[cacheKey] ?? null;
+  } catch (error) {
+    console.warn(
+      `[cache] Local read failed namespace=${namespace} err=${formatSafeErrorName(error)}`
+    );
+    return null;
+  }
+}
+
+async function writeCacheEntry<T>(
+  namespace: CacheNamespace,
+  cacheKey: string,
+  value: T
+): Promise<void> {
+  const redis = getRedisClient();
+  if (redis) {
+    try {
+      await redis.set(buildRedisCacheKey(namespace, cacheKey), value, { ex: CACHE_TTL_SECONDS });
+    } catch (error) {
+      console.warn(
+        `[cache] Redis write failed namespace=${namespace} err=${formatSafeErrorName(error)}`
+      );
+    }
+    return;
+  }
+
+  if (shouldSkipLocalCacheInProd()) {
+    return;
+  }
+
+  try {
+    const localKey = LOCAL_FILE_KEY_BY_NAMESPACE[namespace];
+    const cache = await storage.readJson<CacheMap<T>>(localKey, {});
+    cache[cacheKey] = value;
+    await storage.writeJson(localKey, cache);
+  } catch (error) {
+    console.warn(
+      `[cache] Local write failed namespace=${namespace} err=${formatSafeErrorName(error)}`
+    );
+  }
+}
+
+async function deleteCacheEntry(namespace: CacheNamespace, cacheKey: string): Promise<void> {
+  const redis = getRedisClient();
+  if (redis) {
+    try {
+      await redis.del(buildRedisCacheKey(namespace, cacheKey));
+    } catch (error) {
+      console.warn(
+        `[cache] Redis delete failed namespace=${namespace} err=${formatSafeErrorName(error)}`
+      );
+    }
+    return;
+  }
+
+  if (shouldSkipLocalCacheInProd()) {
+    return;
+  }
+
+  try {
+    const localKey = LOCAL_FILE_KEY_BY_NAMESPACE[namespace];
+    const cache = await storage.readJson<CacheMap<unknown>>(localKey, {});
+    if (cacheKey in cache) {
+      delete cache[cacheKey];
+      await storage.writeJson(localKey, cache);
+    }
+  } catch (error) {
+    console.warn(
+      `[cache] Local delete failed namespace=${namespace} err=${formatSafeErrorName(error)}`
+    );
+  }
+}
+
 export async function getCachedOcrPage(cacheKey: string): Promise<string | null> {
-  const cache = await storage.readJson<OcrCacheMap>(OCR_CACHE_KEY, {});
-  return cache[cacheKey] ?? null;
+  return readCacheEntry<string>("ocr", cacheKey);
 }
 
 export async function saveCachedOcrPage(cacheKey: string, markdown: string): Promise<void> {
-  const cache = await storage.readJson<OcrCacheMap>(OCR_CACHE_KEY, {});
-  cache[cacheKey] = markdown;
-  await storage.writeJson(OCR_CACHE_KEY, cache);
+  await writeCacheEntry("ocr", cacheKey, markdown);
 }
 
 export async function getCachedExtraction(cacheKey: string): Promise<CachedExtractionEntry | null> {
-  const cache = await storage.readJson<ExtractCacheMap>(EXTRACT_CACHE_KEY, {});
-  return cache[cacheKey] ?? null;
+  return readCacheEntry<CachedExtractionEntry>("extract", cacheKey);
 }
 
 export async function saveCachedExtraction(
   cacheKey: string,
   entry: CachedExtractionEntry
 ): Promise<void> {
-  const cache = await storage.readJson<ExtractCacheMap>(EXTRACT_CACHE_KEY, {});
-  cache[cacheKey] = entry;
-  await storage.writeJson(EXTRACT_CACHE_KEY, cache);
+  await writeCacheEntry("extract", cacheKey, entry);
 }
 
 export async function getCachedMergePlan(cacheKey: string): Promise<MergePlan | null> {
-  const cache = await storage.readJson<MergeCacheMap>(MERGE_CACHE_KEY, {});
-  return cache[cacheKey] ?? null;
+  return readCacheEntry<MergePlan>("merge", cacheKey);
 }
 
 export async function saveCachedMergePlan(cacheKey: string, plan: MergePlan): Promise<void> {
-  const cache = await storage.readJson<MergeCacheMap>(MERGE_CACHE_KEY, {});
-  cache[cacheKey] = plan;
-  await storage.writeJson(MERGE_CACHE_KEY, cache);
+  await writeCacheEntry("merge", cacheKey, plan);
 }
 
 export async function getCachedExplanation(cacheKey: string): Promise<ExplainResponse | null> {
-  const cache = await storage.readJson<ExplainCacheMap>(EXPLAIN_CACHE_KEY, {});
-  return cache[cacheKey] ?? null;
+  return readCacheEntry<ExplainResponse>("explain", cacheKey);
 }
 
 export async function saveCachedExplanation(
   cacheKey: string,
   response: ExplainResponse
 ): Promise<void> {
-  const cache = await storage.readJson<ExplainCacheMap>(EXPLAIN_CACHE_KEY, {});
-  cache[cacheKey] = response;
-  await storage.writeJson(EXPLAIN_CACHE_KEY, cache);
+  await writeCacheEntry("explain", cacheKey, response);
 }
 
 export async function deleteCachedExplanation(cacheKey: string): Promise<void> {
-  const cache = await storage.readJson<ExplainCacheMap>(EXPLAIN_CACHE_KEY, {});
-  if (cacheKey in cache) {
-    delete cache[cacheKey];
-    await storage.writeJson(EXPLAIN_CACHE_KEY, cache);
-  }
+  await deleteCacheEntry("explain", cacheKey);
+}
+
+/** Test helper to reset one-time production Redis warning state. */
+export function resetCacheWarningsForTests(): void {
+  warnedMissingProdRedis = false;
 }

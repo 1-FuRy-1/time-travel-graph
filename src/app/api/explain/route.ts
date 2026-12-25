@@ -31,7 +31,7 @@ import { fetchWikipediaSummary } from "@/lib/wikipedia";
 import { ExplainRequestSchema } from "@/types/drive";
 import type { ConceptGraph, ConceptNode, DocumentChunk, ExplainResponse } from "@/types/graph";
 
-export const maxDuration = 60;
+export const maxDuration = 240;
 
 export async function POST(req: NextRequest) {
   const groqApiKey = getRequiredUserGroqApiKey(req);
@@ -43,7 +43,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const rate = checkBurstRateLimit(req, "explain", geminiApiKey ?? groqApiKey);
+  const rate = await checkBurstRateLimit(req, "explain", geminiApiKey ?? groqApiKey);
   if (!rate.allowed) {
     return NextResponse.json(
       { code: "RATE_LIMITED", error: "Too many explanation requests. Please slow down." },

@@ -10,7 +10,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ valid: false, error: "MISSING_GROQ_KEY" }, { status: 401 });
   }
 
-  const rate = checkBurstRateLimit(req, "verify-groq-key", groqApiKey);
+  const rate = await checkBurstRateLimit(req, "verify-groq-key", groqApiKey);
   if (!rate.allowed) {
     return NextResponse.json(
       { valid: false, error: "Too many key verification attempts. Please wait a moment.", retryable: true },

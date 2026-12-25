@@ -15,7 +15,7 @@ import {
 } from "@/lib/rate-limit";
 import { ExtractRequestSchema } from "@/types/drive";
 
-export const maxDuration = 60;
+export const maxDuration = 180;
 
 export async function POST(req: NextRequest) {
   const userApiKey = getRequiredUserApiKey(req);
@@ -26,7 +26,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const rate = checkBurstRateLimit(req, "extract");
+  const rate = await checkBurstRateLimit(req, "extract");
   if (!rate.allowed) {
     return NextResponse.json(
       { code: "RATE_LIMITED", error: "Too many extraction requests. Please slow down." },

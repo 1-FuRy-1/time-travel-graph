@@ -9,7 +9,7 @@ import {
 } from "@/lib/rate-limit";
 import { OcrRequestSchema, type OcrPageResult } from "@/types/graph";
 
-export const maxDuration = 60;
+export const maxDuration = 180;
 
 export async function POST(req: NextRequest) {
   const userApiKey = getRequiredUserApiKey(req);
@@ -20,7 +20,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const rate = checkBurstRateLimit(req, "ocr");
+  const rate = await checkBurstRateLimit(req, "ocr");
   if (!rate.allowed) {
     return NextResponse.json(
       { code: "RATE_LIMITED", error: "Too many OCR requests. Please slow down." },

@@ -24,7 +24,7 @@ import {
 import { ChatRequestSchema, type ChatResponse } from "@/types/drive";
 import type { ConceptGraph, ConceptNode } from "@/types/graph";
 
-export const maxDuration = 60;
+export const maxDuration = 240;
 
 /**
  * Stateless study chat endpoint.
@@ -42,7 +42,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const rate = checkBurstRateLimit(req, "chat", geminiApiKey ?? groqApiKey);
+  const rate = await checkBurstRateLimit(req, "chat", geminiApiKey ?? groqApiKey);
   if (!rate.allowed) {
     return NextResponse.json(
       { code: "RATE_LIMITED", error: "Too many chat messages. Please slow down." },

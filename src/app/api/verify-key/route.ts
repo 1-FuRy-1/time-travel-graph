@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { verifyGeminiApiKey } from "@/lib/llm";
 import { checkBurstRateLimit, getRequiredUserApiKey } from "@/lib/rate-limit";
 
-export const maxDuration = 30;
+export const maxDuration = 60;
 
 export async function POST(req: NextRequest) {
   const userApiKey = getRequiredUserApiKey(req);
@@ -10,7 +10,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ valid: false, error: "MISSING_API_KEY" }, { status: 401 });
   }
 
-  const rate = checkBurstRateLimit(req, "verify-key");
+  const rate = await checkBurstRateLimit(req, "verify-key");
   if (!rate.allowed) {
     return NextResponse.json(
       { valid: false, error: "Too many key verification attempts. Please wait a moment." },
