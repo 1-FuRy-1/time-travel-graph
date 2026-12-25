@@ -76,6 +76,7 @@ export const ExplainResponseSchema = z.object({
   model: z.string().optional(),
   promptVersion: z.string().optional(),
   sourceTrimmed: z.boolean().optional(),
+  savedAt: z.string().optional(),
 });
 export type ExplainResponse = z.infer<typeof ExplainResponseSchema>;
 

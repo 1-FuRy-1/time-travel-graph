@@ -165,10 +165,24 @@ export function mergeExplanationsFiles(
     return local;
   }
 
-  const entries = {
-    ...remote.entries,
-    ...local.entries,
-  };
+  const entries: DriveExplanationsFile["entries"] = { ...remote.entries };
+  for (const [key, localEntry] of Object.entries(local.entries)) {
+    const remoteEntry = entries[key];
+    if (!remoteEntry) {
+      entries[key] = localEntry;
+      continue;
+    }
+    const localTs = localEntry.savedAt ?? "";
+    const remoteTs = remoteEntry.savedAt ?? "";
+    if (!localTs && remoteTs) {
+      // Keep remote entry that has an explicit newer timestamp
+      entries[key] = remoteEntry;
+    } else if (localTs && remoteTs && compareIsoTimestamps(localTs, remoteTs) < 0) {
+      entries[key] = remoteEntry;
+    } else {
+      entries[key] = localEntry;
+    }
+  }
 
   const updatedAt =
     compareIsoTimestamps(remote.updatedAt, local.updatedAt) >= 0

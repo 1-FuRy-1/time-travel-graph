@@ -837,8 +837,8 @@ async function main() {
       "utf8"
     );
     assert.ok(
-      atlasViewerSrc.includes("candidate?.promptVersion === EXPLANATION_PROMPT_VERSION"),
-      "AtlasViewer must ignore cached explanations from older prompt versions"
+      atlasViewerSrc.includes("findSavedExplanationForNode"),
+      "AtlasViewer must resolve latest saved explanation (flagging older prompts instead of hiding them)"
     );
 
     console.log("ALL STAGE 5 TESTS PASSED");

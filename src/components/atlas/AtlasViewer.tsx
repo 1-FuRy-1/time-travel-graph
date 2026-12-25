@@ -11,7 +11,7 @@ import {
   shouldClearErrorOnKeyUpdate,
   type RejectedKeyProvider,
 } from "@/lib/api-key-errors";
-import { getAncestorIds } from "@/lib/graph";
+import { findSavedExplanationForNode } from "@/lib/explanation-lookup";
 import { EXPLANATION_PROMPT_VERSION } from "@/lib/prompts";
 import { computeStaircaseLayout } from "@/lib/staircase-layout";
 import { ATLAS_PALETTE } from "@/styles/atlas-tokens";
@@ -34,6 +34,9 @@ interface AtlasViewerProps {
   groqKeyVersion?: number;
   onOpenKeyModal?: () => void;
   onRequestExplain?: (nodeId: string, options?: { bypassCache?: boolean }) => Promise<ExplainResponse | null>;
+  explainSaveFailedByConcept?: Record<string, boolean>;
+  explainSavingByConcept?: Record<string, boolean>;
+  onRetryExplainSave?: (nodeId: string) => void;
   chatMessagesByConcept?: Record<string, ChatMessage[]>;
   chatPendingByConcept?: Record<string, boolean>;
   chatErrorByConcept?: Record<string, string | null>;
@@ -98,6 +101,9 @@ export function AtlasViewer({
   groqKeyVersion = 0,
   onOpenKeyModal,
   onRequestExplain,
+  explainSaveFailedByConcept = {},
+  explainSavingByConcept = {},
+  onRetryExplainSave,
   chatMessagesByConcept = {},
   chatPendingByConcept = {},
   chatErrorByConcept = {},
@@ -179,18 +185,19 @@ export function AtlasViewer({
 
   const canExplain = Boolean(hasGroqKey || hasGeminiKey);
 
-  const activeExplanation: ExplainResponse | null = useMemo(() => {
-    if (!selectedNodeId) return null;
-    const knownIdSet = understoodSet;
-    const ancestorIds = getAncestorIds(doc.graph, selectedNodeId);
-    const relevantKnownIds = ancestorIds.filter((aid) => knownIdSet.has(aid)).sort();
-    const missingIds = ancestorIds.filter((aid) => !knownIdSet.has(aid)).sort();
-    const exactKey = `${selectedNodeId}::k:${relevantKnownIds.join(",")}::m:${missingIds.join(",")}`;
-    const legacyKey = `${selectedNodeId}::${relevantKnownIds.join(",")}`;
-    const candidate = doc.explanationCache[exactKey] ?? doc.explanationCache[legacyKey] ?? null;
-    // Do not reuse explanations saved under older prompt versions (e.g. explain-v1).
-    return candidate?.promptVersion === EXPLANATION_PROMPT_VERSION ? candidate : null;
-  }, [doc.explanationCache, doc.graph, selectedNodeId, understoodSet]);
+  const resolvedExplanation = useMemo(
+    () =>
+      findSavedExplanationForNode({
+        explanationCache: doc.explanationCache,
+        graph: doc.graph,
+        selectedNodeId,
+        understoodSet,
+        currentPromptVersion: EXPLANATION_PROMPT_VERSION,
+      }),
+    [doc.explanationCache, doc.graph, selectedNodeId, understoodSet]
+  );
+
+  const activeExplanation: ExplainResponse | null = resolvedExplanation?.explanation ?? null;
 
   const activePath = useMemo(
     () => getActivePrerequisitePath(doc, selectedNodeId, understoodSet),
@@ -303,6 +310,14 @@ export function AtlasViewer({
           <ReadingPanel
             node={selectedNode}
             explanation={activeExplanation}
+            explanationNotice={resolvedExplanation?.notice ?? null}
+            explainSaveFailed={selectedNodeId ? Boolean(explainSaveFailedByConcept[selectedNodeId]) : false}
+            explainSaving={selectedNodeId ? Boolean(explainSavingByConcept[selectedNodeId]) : false}
+            onRetryExplainSave={
+              onRetryExplainSave && selectedNodeId
+                ? () => onRetryExplainSave(selectedNodeId)
+                : undefined
+            }
             chunksById={chunksById}
             isUnderstood={selectedNode ? understoodSet.has(selectedNode.id) : false}
             onToggleUnderstood={onToggleUnderstood}

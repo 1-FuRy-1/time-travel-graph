@@ -13,6 +13,10 @@ import type { ConceptNode, DocumentChunk, ExplainResponse } from "@/types/graph"
 interface ReadingPanelProps {
   node: ConceptNode | null;
   explanation: ExplainResponse | null;
+  explanationNotice?: string | null;
+  explainSaveFailed?: boolean;
+  explainSaving?: boolean;
+  onRetryExplainSave?: () => void;
   chunksById: Map<string, DocumentChunk>;
   isUnderstood: boolean;
   onToggleUnderstood: (nodeId: string) => void;
@@ -39,6 +43,10 @@ interface ReadingPanelProps {
 export function ReadingPanel({
   node,
   explanation,
+  explanationNotice = null,
+  explainSaveFailed = false,
+  explainSaving = false,
+  onRetryExplainSave,
   chunksById,
   isUnderstood,
   onToggleUnderstood,
@@ -178,6 +186,57 @@ export function ReadingPanel({
             </BracketButton>
           )}
         </div>
+
+        {explanation && explanationNotice && !explaining && (
+          <div
+            className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs"
+            style={{
+              backgroundColor: ATLAS_PALETTE.panelSurface,
+              borderColor: ATLAS_PALETTE.panelBorder,
+              color: ATLAS_PALETTE.textMuted,
+            }}
+          >
+            <span>{explanationNotice}</span>
+            {onGenerateExplain && (
+              <button
+                type="button"
+                onClick={canExplain ? onGenerateExplain : onOpenKeyModal}
+                disabled={explaining}
+                className="shrink-0 cursor-pointer font-semibold underline disabled:opacity-50"
+                style={{ color: ATLAS_PALETTE.text }}
+              >
+                Regenerate
+              </button>
+            )}
+          </div>
+        )}
+
+        {explainSaveFailed && (
+          <div
+            className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs"
+            style={{
+              backgroundColor: ATLAS_PALETTE.coralBg,
+              borderColor: ATLAS_PALETTE.coralBorder,
+              color: ATLAS_PALETTE.coralDark,
+            }}
+          >
+            <span>
+              {explanation
+                ? "Could not save the new explanation to Google Drive. Your previous saved explanation is still kept."
+                : "Generated explanation could not be saved to Google Drive yet."}
+            </span>
+            {onRetryExplainSave && (
+              <button
+                type="button"
+                onClick={onRetryExplainSave}
+                disabled={explainSaving}
+                className="shrink-0 cursor-pointer font-semibold underline disabled:opacity-50"
+              >
+                {explainSaving ? "Saving..." : "Retry save"}
+              </button>
+            )}
+          </div>
+        )}
 
         {explanation && explaining && (
           <p

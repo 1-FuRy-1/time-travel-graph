@@ -104,6 +104,8 @@ function AtlasByIdInner() {
   const [progressFile, setProgressFile] = useState<DriveProgressFile | null>(null);
   const [chatsFile, setChatsFile] = useState<DriveChatsFile | null>(null);
   const [chatsCorrupt, setChatsCorrupt] = useState(false);
+  const [explainSaveFailedByConcept, setExplainSaveFailedByConcept] = useState<Record<string, boolean>>({});
+  const [explainSavingByConcept, setExplainSavingByConcept] = useState<Record<string, boolean>>({});
   const [chatPendingByConcept, setChatPendingByConcept] = useState<Record<string, boolean>>({});
   const [chatErrorByConcept, setChatErrorByConcept] = useState<Record<string, string | null>>({});
   const [chatErrorProviderByConcept, setChatErrorProviderByConcept] = useState<
@@ -113,6 +115,11 @@ function AtlasByIdInner() {
   const [chatSavingByConcept, setChatSavingByConcept] = useState<Record<string, boolean>>({});
   const [warnings, setWarnings] = useState<string[]>([]);
 
+  const explanationsFileRef = useRef<DriveExplanationsFile | null>(null);
+  explanationsFileRef.current = explanationsFile;
+  const pendingUnsavedExplanationsRef = useRef<
+    Map<string, { cacheKey: string; explanation: ExplainResponse }>
+  >(new Map());
   const chatsFileRef = useRef<DriveChatsFile | null>(null);
   const chatsCorruptRef = useRef(false);
   const loadedGraphIdRef = useRef<string | null>(null);
@@ -228,6 +235,8 @@ function AtlasByIdInner() {
 
         loadedKeyRef.current = loadKey;
         loadedGraphIdRef.current = bundle.graphFile.id;
+        explanationsFileRef.current = bundle.explanationsFile;
+        pendingUnsavedExplanationsRef.current.clear();
         chatsFileRef.current = bundle.chatsFile;
         chatsCorruptRef.current = bundle.chatsCorrupt;
         setGraphFile(bundle.graphFile);
@@ -235,6 +244,8 @@ function AtlasByIdInner() {
         setProgressFile(bundle.progressFile);
         setChatsFile(bundle.chatsFile);
         setChatsCorrupt(bundle.chatsCorrupt);
+        setExplainSaveFailedByConcept({});
+        setExplainSavingByConcept({});
         setChatPendingByConcept({});
         setChatErrorByConcept({});
         setChatErrorProviderByConcept({});
@@ -459,18 +470,23 @@ function AtlasByIdInner() {
 
       const explanation = (await res.json()) as ExplainResponse;
       const now = new Date().toISOString();
+      const stampedExplanation: ExplainResponse = {
+        ...explanation,
+        savedAt: now,
+      };
+      const baseExplanations = explanationsFileRef.current ?? explanationsFile;
       const nextExplanations: DriveExplanationsFile = {
-        ...explanationsFile,
+        ...baseExplanations,
         updatedAt: now,
         entries: {
-          ...explanationsFile.entries,
-          [cacheKey]: explanation,
+          ...baseExplanations.entries,
+          [cacheKey]: stampedExplanation,
         },
       };
 
-      setExplanationsFile(nextExplanations);
-
-      // Persist separately in explanations_<id>.json via read-merge-write (never rewrites graph)
+      // Persist to explanations_<id>.json FIRST; only replace the displayed saved explanation
+      // once Google Drive confirms the save succeeded.
+      setExplainSavingByConcept((prev) => ({ ...prev, [nodeId]: true }));
       setSyncStatus("syncing");
       try {
         await runWithDriveErrorHandling(async () => {
@@ -478,14 +494,24 @@ function AtlasByIdInner() {
             currentEntry.explanationsFileId,
             nextExplanations
           );
+          explanationsFileRef.current = merged;
           setExplanationsFile(merged);
+          pendingUnsavedExplanationsRef.current.delete(nodeId);
+          setExplainSaveFailedByConcept((prev) => ({ ...prev, [nodeId]: false }));
           markSyncedNow();
         });
       } catch {
-        // Keep freshly generated explanation visible locally; reconnect banner will prompt retry
+        // Keep the previous saved explanation intact and offer Retry save without re-calling AI
+        pendingUnsavedExplanationsRef.current.set(nodeId, {
+          cacheKey,
+          explanation: stampedExplanation,
+        });
+        setExplainSaveFailedByConcept((prev) => ({ ...prev, [nodeId]: true }));
+      } finally {
+        setExplainSavingByConcept((prev) => ({ ...prev, [nodeId]: false }));
       }
 
-      return explanation;
+      return stampedExplanation;
     },
     [
       explanationsFile,
@@ -500,6 +526,49 @@ function AtlasByIdInner() {
       setSyncStatus,
       understoodIds,
     ]
+  );
+
+  const handleRetryExplainSave = useCallback(
+    async (nodeId: string) => {
+      const currentEntry = entryRef.current;
+      const pending = pendingUnsavedExplanationsRef.current.get(nodeId);
+      const baseExplanations = explanationsFileRef.current;
+      if (!currentEntry || !pending || !baseExplanations) return;
+
+      const now = new Date().toISOString();
+      const nextExplanations: DriveExplanationsFile = {
+        ...baseExplanations,
+        updatedAt: now,
+        entries: {
+          ...baseExplanations.entries,
+          [pending.cacheKey]: {
+            ...pending.explanation,
+            savedAt: pending.explanation.savedAt ?? now,
+          },
+        },
+      };
+
+      setExplainSavingByConcept((prev) => ({ ...prev, [nodeId]: true }));
+      setSyncStatus("syncing");
+      try {
+        await runWithDriveErrorHandling(async () => {
+          const merged = await saveExplanationsMerged(
+            currentEntry.explanationsFileId,
+            nextExplanations
+          );
+          explanationsFileRef.current = merged;
+          setExplanationsFile(merged);
+          pendingUnsavedExplanationsRef.current.delete(nodeId);
+          setExplainSaveFailedByConcept((prev) => ({ ...prev, [nodeId]: false }));
+          markSyncedNow();
+        });
+      } catch {
+        setExplainSaveFailedByConcept((prev) => ({ ...prev, [nodeId]: true }));
+      } finally {
+        setExplainSavingByConcept((prev) => ({ ...prev, [nodeId]: false }));
+      }
+    },
+    [markSyncedNow, runWithDriveErrorHandling, setSyncStatus]
   );
 
   const nextMonotonicIso = () => {
@@ -983,6 +1052,9 @@ function AtlasByIdInner() {
         groqKeyVersion={groqKeyVersion}
         onOpenKeyModal={openKeyModal}
         onRequestExplain={handleRequestExplain}
+        explainSaveFailedByConcept={explainSaveFailedByConcept}
+        explainSavingByConcept={explainSavingByConcept}
+        onRetryExplainSave={(nodeId) => void handleRetryExplainSave(nodeId)}
         chatMessagesByConcept={chatsFile?.concepts ?? {}}
         chatPendingByConcept={chatPendingByConcept}
         chatErrorByConcept={chatErrorByConcept}
