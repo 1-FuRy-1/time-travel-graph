@@ -3,7 +3,7 @@
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import Lenis from "lenis";
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import {
@@ -26,6 +26,10 @@ const NoteRibbonScene = dynamic(
 );
 
 const TICK_COUNT = 13;
+const LOADING_TEXT_DELAY_MS = 150;
+const FONT_READY_TIMEOUT_MS = 700;
+const REVEAL_SAFETY_TIMEOUT_MS = 2500;
+const REVEAL_FADE_MS = 280;
 
 export default function LandingPage() {
   const router = useRouter();
@@ -52,6 +56,86 @@ export default function LandingPage() {
   const heroRef = useRef<HTMLElement | null>(null);
   const closingRef = useRef<HTMLElement | null>(null);
   const tickRefs = useRef<Array<HTMLSpanElement | null>>([]);
+
+  const [sceneReady, setSceneReady] = useState(false);
+  const [fontsReady, setFontsReady] = useState(false);
+  const [safetyReady, setSafetyReady] = useState(false);
+  const [showLoadingText, setShowLoadingText] = useState(false);
+  const [overlayMounted, setOverlayMounted] = useState(true);
+  const [reducedMotion, setReducedMotion] = useState(false);
+
+  const handleSceneReady = useCallback(() => {
+    setSceneReady(true);
+  }, []);
+
+  const revealDone = safetyReady || (sceneReady && fontsReady);
+
+  useEffect(() => {
+    const prefersReduced = prefersReducedMotion();
+    setReducedMotion(prefersReduced);
+
+    // Wait for document.fonts.ready, capped so a slow font never blocks reveal.
+    let active = true;
+    const fontTimeout = window.setTimeout(() => {
+      if (active) setFontsReady(true);
+    }, FONT_READY_TIMEOUT_MS);
+
+    if (typeof document !== "undefined" && document.fonts?.ready) {
+      document.fonts.ready
+        .then(() => {
+          if (active) {
+            window.clearTimeout(fontTimeout);
+            setFontsReady(true);
+          }
+        })
+        .catch(() => {
+          if (active) {
+            window.clearTimeout(fontTimeout);
+            setFontsReady(true);
+          }
+        });
+    } else {
+      window.clearTimeout(fontTimeout);
+      setFontsReady(true);
+    }
+
+    // Hard safety fallback so the overlay can never stay stuck.
+    const safetyTimeout = window.setTimeout(() => {
+      if (active) setSafetyReady(true);
+    }, REVEAL_SAFETY_TIMEOUT_MS);
+
+    return () => {
+      active = false;
+      window.clearTimeout(fontTimeout);
+      window.clearTimeout(safetyTimeout);
+    };
+  }, []);
+
+  // Delay showing "Loading" so instant loads (< 150ms) never flash any text.
+  useEffect(() => {
+    if (revealDone) return;
+    const delayTimer = window.setTimeout(() => {
+      setShowLoadingText(true);
+    }, LOADING_TEXT_DELAY_MS);
+    return () => {
+      window.clearTimeout(delayTimer);
+    };
+  }, [revealDone]);
+
+  // Fade out smoothly once ready (or unmount immediately under prefers-reduced-motion).
+  useEffect(() => {
+    if (!revealDone || !overlayMounted) return;
+    if (reducedMotion) {
+      setOverlayMounted(false);
+      return;
+    }
+    const unmountTimer = window.setTimeout(() => {
+      setOverlayMounted(false);
+    }, REVEAL_FADE_MS);
+    return () => {
+      window.clearTimeout(unmountTimer);
+    };
+  }, [overlayMounted, reducedMotion, revealDone]);
 
   useEffect(() => {
     if (!hydrating && setupStep === "ready") {
@@ -198,6 +282,7 @@ export default function LandingPage() {
 
   const isSigningIn = authStatus === "signing_in";
   const inOnboarding = setupStep === "folder" || setupStep === "api_key";
+  const showRevealOverlay = !inOnboarding && setupStep !== "ready" && overlayMounted;
 
   if (inOnboarding) {
     return (
@@ -247,6 +332,7 @@ export default function LandingPage() {
           wakeFnRef={wakeCanvasRef}
           stepScrollRef={stepScrollRef}
           onProgressFrameRef={onProgressFrameRef}
+          onReady={handleSceneReady}
         />
       </div>
 
@@ -384,6 +470,27 @@ export default function LandingPage() {
 
       {/* Scroll runway driving the 3D ribbon -> folded layers choreography */}
       <div className="relative z-10 h-[235vh] w-full sm:h-[260vh]" aria-hidden="true" />
+
+      {/* Public landing reveal overlay (unmounted once faded out; zero backdrop blur) */}
+      {showRevealOverlay && (
+        <div
+          aria-busy={!revealDone}
+          aria-hidden={revealDone}
+          aria-live="polite"
+          className="font-sage fixed inset-0 z-50 flex items-center justify-center"
+          style={{
+            background: SAGE_PALETTE.backdropGradient,
+            color: SAGE_PALETTE.ink,
+            opacity: revealDone ? 0 : 1,
+            pointerEvents: revealDone ? "none" : "auto",
+            transition: reducedMotion ? "none" : `opacity ${REVEAL_FADE_MS}ms ease-out`,
+          }}
+        >
+          {showLoadingText ? (
+            <span className="text-sm font-medium tracking-[-0.01em]">Loading</span>
+          ) : null}
+        </div>
+      )}
     </div>
   );
 }

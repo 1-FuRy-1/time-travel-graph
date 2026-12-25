@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { Component, memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import * as THREE from "three";
 import {
@@ -255,6 +255,7 @@ interface RibbonRigProps {
   wakeSignalRef: React.MutableRefObject<number>;
   stepScrollRef?: React.MutableRefObject<((nowMs: number) => boolean) | null>;
   onProgressFrameRef?: React.MutableRefObject<((p: number) => void) | null>;
+  onReady?: () => void;
   isCompact: boolean;
 }
 
@@ -265,6 +266,7 @@ function RibbonRig({
   wakeSignalRef,
   stepScrollRef,
   onProgressFrameRef,
+  onReady,
   isCompact,
 }: RibbonRigProps) {
   const { camera, invalidate } = useThree();
@@ -279,6 +281,22 @@ function RibbonRig({
   const smoothPtrXRef = useRef(0);
   const smoothPtrYRef = useRef(0);
   const lastWallTimeRef = useRef(0);
+  const onReadyRef = useRef(onReady);
+  const readyFiredRef = useRef(false);
+  const readyRafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    onReadyRef.current = onReady;
+  }, [onReady]);
+
+  useEffect(() => {
+    return () => {
+      if (readyRafRef.current !== null) {
+        cancelAnimationFrame(readyRafRef.current);
+        readyRafRef.current = null;
+      }
+    };
+  }, []);
   const targetPos = useMemo(() => new THREE.Vector3(), []);
   const targetQuat = useMemo(() => new THREE.Quaternion(), []);
   const targetEuler = useMemo(() => new THREE.Euler(), []);
@@ -563,6 +581,15 @@ function RibbonRig({
     if (stillMoving) {
       invalidate();
     }
+
+    // Fire onReady once the first rendered frame is committed to the canvas.
+    if (!readyFiredRef.current && onReadyRef.current) {
+      readyFiredRef.current = true;
+      readyRafRef.current = requestAnimationFrame(() => {
+        readyRafRef.current = null;
+        onReadyRef.current?.();
+      });
+    }
   });
 
   return (
@@ -608,6 +635,36 @@ interface NoteRibbonSceneProps {
   wakeFnRef: React.MutableRefObject<(() => void) | null>;
   stepScrollRef?: React.MutableRefObject<((nowMs: number) => boolean) | null>;
   onProgressFrameRef?: React.MutableRefObject<((p: number) => void) | null>;
+  onReady?: () => void;
+}
+
+class SceneErrorBoundary extends Component<
+  { onError: () => void; children: ReactNode },
+  { hasError: boolean }
+> {
+  state = { hasError: false };
+
+  static getDerivedStateFromError(): { hasError: boolean } {
+    return { hasError: true };
+  }
+
+  componentDidCatch(): void {
+    this.props.onError();
+  }
+
+  render(): ReactNode {
+    return this.state.hasError ? null : this.props.children;
+  }
+}
+
+function canCreateWebGLContext(): boolean {
+  if (typeof document === "undefined") return true;
+  try {
+    const canvas = document.createElement("canvas");
+    return Boolean(canvas.getContext("webgl2") || canvas.getContext("webgl"));
+  } catch {
+    return false;
+  }
 }
 
 function InvalidateBridge({
@@ -635,13 +692,26 @@ export const NoteRibbonScene = memo(function NoteRibbonScene({
   wakeFnRef,
   stepScrollRef,
   onProgressFrameRef,
+  onReady,
 }: NoteRibbonSceneProps) {
   const [isCompact, setIsCompact] = useState(false);
+  const [webglUnavailable, setWebglUnavailable] = useState(false);
   const reducedMotionRef = useRef(false);
   const pointerRef = useRef({ x: 0, y: 0 });
   const wakeSignalRef = useRef(0);
+  const onReadyRef = useRef(onReady);
 
   useEffect(() => {
+    onReadyRef.current = onReady;
+  }, [onReady]);
+
+  useEffect(() => {
+    if (!canCreateWebGLContext()) {
+      setWebglUnavailable(true);
+      onReadyRef.current?.();
+      return;
+    }
+
     const checkCompact = () => {
       setIsCompact(window.innerWidth < 768);
       wakeFnRef.current?.();
@@ -671,25 +741,37 @@ export const NoteRibbonScene = memo(function NoteRibbonScene({
     };
   }, [wakeFnRef]);
 
+  if (webglUnavailable) {
+    return <div className="pointer-events-none absolute inset-0" aria-hidden="true" />;
+  }
+
   return (
     <div className="pointer-events-none absolute inset-0">
-      <Canvas
-        frameloop="demand"
-        dpr={getCanvasDpr(isCompact)}
-        camera={{ fov: 36, near: 0.2, far: 40, position: [0.2, 0.35, 9.4] }}
-        gl={{ antialias: true, alpha: true, powerPreference: "high-performance" }}
+      <SceneErrorBoundary
+        onError={() => {
+          setWebglUnavailable(true);
+          onReadyRef.current?.();
+        }}
       >
-        <InvalidateBridge wakeFnRef={wakeFnRef} wakeSignalRef={wakeSignalRef} />
-        <RibbonRig
-          scrollProgressRef={scrollProgressRef}
-          reducedMotionRef={reducedMotionRef}
-          pointerRef={pointerRef}
-          wakeSignalRef={wakeSignalRef}
-          stepScrollRef={stepScrollRef}
-          onProgressFrameRef={onProgressFrameRef}
-          isCompact={isCompact}
-        />
-      </Canvas>
+        <Canvas
+          frameloop="demand"
+          dpr={getCanvasDpr(isCompact)}
+          camera={{ fov: 36, near: 0.2, far: 40, position: [0.2, 0.35, 9.4] }}
+          gl={{ antialias: true, alpha: true, powerPreference: "high-performance" }}
+        >
+          <InvalidateBridge wakeFnRef={wakeFnRef} wakeSignalRef={wakeSignalRef} />
+          <RibbonRig
+            scrollProgressRef={scrollProgressRef}
+            reducedMotionRef={reducedMotionRef}
+            pointerRef={pointerRef}
+            wakeSignalRef={wakeSignalRef}
+            stepScrollRef={stepScrollRef}
+            onProgressFrameRef={onProgressFrameRef}
+            onReady={onReady}
+            isCompact={isCompact}
+          />
+        </Canvas>
+      </SceneErrorBoundary>
     </div>
   );
 });
