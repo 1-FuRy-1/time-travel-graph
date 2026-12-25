@@ -410,14 +410,16 @@ export async function sliceAndExtractPdfPages(
         minWords,
       });
 
-      console.info("[pdf-ocr-check]", {
-        page: p,
-        charCount: decision.charCount,
-        wordCount: decision.wordCount,
-        hasImages,
-        sentToOcr: decision.sendToOcr,
-        reason: decision.reason,
-      });
+      if (process.env.NODE_ENV !== "production") {
+        console.info("[pdf-ocr-check]", {
+          page: p,
+          charCount: decision.charCount,
+          wordCount: decision.wordCount,
+          hasImages,
+          sentToOcr: decision.sendToOcr,
+          reason: decision.reason,
+        });
+      }
 
       if (decision.sendToOcr) {
         ocrQueue.push(p);

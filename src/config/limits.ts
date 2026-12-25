@@ -19,11 +19,4 @@ export const UPLOAD_LIMITS = {
   MAX_REQUEST_BODY_MB: 3.5,           // Safe margin under Vercel Hobby 4.5 MB limit
   MAX_MERGE_DOCS: 32,                 // Covers large 200-page PDFs (even with char-based splits); UI wave-merges in batches <= 16
   DRIVE_RESUMABLE_UPLOAD_THRESHOLD_BYTES: 5 * 1024 * 1024, // 5 MB
-
-  // Lightweight per-minute anti-abuse burst limits (per IP + route bucket)
-  RATE_LIMIT_PER_MIN_VERIFY_KEY: 15,
-  RATE_LIMIT_PER_MIN_EXTRACT: 20,
-  RATE_LIMIT_PER_MIN_MERGE: 20,
-  RATE_LIMIT_PER_MIN_EXPLAIN: 60,
-  RATE_LIMIT_PER_MIN_OCR: 40,
 } as const;

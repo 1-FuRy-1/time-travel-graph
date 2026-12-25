@@ -441,8 +441,9 @@ function RibbonRig({
     // Drive text overlay & ruler directly from the EXACT same scroll progress `p`
     onProgressFrameRef?.current?.(p);
 
-    // Optional DevTools diagnostic hook: set window.__STAR_ATLAS_SCROLL_DEBUG__ = true
+    // Optional DevTools diagnostic hook (dev only): set window.__STAR_ATLAS_SCROLL_DEBUG__ = true
     if (
+      process.env.NODE_ENV !== "production" &&
       typeof window !== "undefined" &&
       (window as unknown as { __STAR_ATLAS_SCROLL_DEBUG__?: boolean })
         .__STAR_ATLAS_SCROLL_DEBUG__
