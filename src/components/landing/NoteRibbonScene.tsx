@@ -269,13 +269,14 @@ function RibbonRig({
   onReady,
   isCompact,
 }: RibbonRigProps) {
-  const { camera, invalidate } = useThree();
+  const { camera, invalidate, size } = useThree();
   const count = isCompact ? 12 : 24;
   const meshRefs = useRef<Array<THREE.Mesh | null>>([]);
   const linkGroupRef = useRef<THREE.Group | null>(null);
   const linkMatRef = useRef<THREE.LineBasicMaterial | null>(null);
   const dotInstRef = useRef<THREE.InstancedMesh | null>(null);
   const dotMatRef = useRef<THREE.MeshBasicMaterial | null>(null);
+  const fogRef = useRef<THREE.Fog | null>(null);
 
   const smoothScrollRef = useRef(scrollProgressRef.current);
   const smoothPtrXRef = useRef(0);
@@ -480,14 +481,37 @@ function RibbonRig({
     const px = smoothPtrXRef.current * 0.32;
     const py = smoothPtrYRef.current * 0.2;
 
-    const anchorX = isCompact ? 0 : THREE.MathUtils.lerp(1.75, 1.55, foldT);
-    const anchorY = isCompact ? -0.35 : 0.05;
+    const isPortrait = size.width > 0 && size.height > 0 && size.width / size.height < 0.85;
+    const anchorX = isCompact || isPortrait ? 0 : THREE.MathUtils.lerp(1.75, 1.55, foldT);
+    const anchorY = isPortrait
+      ? THREE.MathUtils.lerp(-1.95, -2.05, foldT)
+      : isCompact
+        ? -0.35
+        : 0.05;
 
-    const camX = THREE.MathUtils.lerp(0.2 + px, 1.1 + px * 0.6, foldT);
-    const camY = THREE.MathUtils.lerp(0.35 + py, 2.35 + py * 0.5, foldT);
-    const camZ = THREE.MathUtils.lerp(isCompact ? 11.4 : 9.4, isCompact ? 10.6 : 8.9, foldT);
+    const camX = isPortrait
+      ? THREE.MathUtils.lerp(0.05 + px * 0.4, 0.25 + px * 0.3, foldT)
+      : THREE.MathUtils.lerp(0.2 + px, 1.1 + px * 0.6, foldT);
+    const camY = isPortrait
+      ? THREE.MathUtils.lerp(0.85 + py * 0.4, 2.2 + py * 0.35, foldT)
+      : THREE.MathUtils.lerp(0.35 + py, 2.35 + py * 0.5, foldT);
+    const desktopCamZ = THREE.MathUtils.lerp(9.4, 8.9, foldT);
+    const camZ = isPortrait
+      ? THREE.MathUtils.lerp(16.8, 15.6, foldT)
+      : THREE.MathUtils.lerp(isCompact ? 11.4 : 9.4, isCompact ? 10.6 : 8.9, foldT);
     camera.position.set(camX, camY, camZ);
-    camera.lookAt(anchorX * 0.48, anchorY * 0.4, 0);
+    if (fogRef.current) {
+      // Keep portrait cards, edges, and dots at the exact same relative fog depth as desktop
+      const fogShift = isPortrait ? Math.max(0, camZ - desktopCamZ) : 0;
+      fogRef.current.near = 8.5 + fogShift;
+      fogRef.current.far = 19.5 + fogShift;
+    }
+    if (isPortrait) {
+      // Shift look target upward relative to the ribbon so the 3D formation rests cleanly in the lower half.
+      camera.lookAt(0, anchorY + 1.55, 0);
+    } else {
+      camera.lookAt(anchorX * 0.48, anchorY * 0.4, 0);
+    }
 
     for (let i = 0; i < count; i++) {
       const mesh = meshRefs.current[i];
@@ -498,9 +522,11 @@ function RibbonRig({
 
       // Pure continuous functions of scroll progress `p` (zero wall-clock elapsedTime phase jumps!)
       const helixAngle = s * Math.PI * 1.48 - ribbonShift * 1.65;
-      const rx = anchorX + s * (isCompact ? 4.8 : 7.8) + Math.sin(helixAngle) * 0.65;
-      const ry = anchorY - s * (isCompact ? 2.1 : 3.2) + Math.cos(helixAngle * 1.15) * 0.72;
-      const rz = -Math.abs(s) * 4.4 + Math.cos(helixAngle) * 1.25 - 0.45;
+      const rxSpan = isPortrait ? 3.55 : isCompact ? 4.8 : 7.8;
+      const rySpan = isPortrait ? 1.55 : isCompact ? 2.1 : 3.2;
+      const rx = anchorX + s * rxSpan + Math.sin(helixAngle) * (isPortrait ? 0.48 : 0.65);
+      const ry = anchorY - s * rySpan + Math.cos(helixAngle * 1.15) * (isPortrait ? 0.5 : 0.72);
+      const rz = -Math.abs(s) * (isPortrait ? 3.6 : 4.4) + Math.cos(helixAngle) * (isPortrait ? 0.95 : 1.25) - 0.45;
 
       const rotX = -0.18 + Math.sin(helixAngle) * 0.24;
       const rotY = -0.52 + s * 0.55 - ribbonShift * 0.22;
@@ -511,9 +537,10 @@ function RibbonRig({
       const slotsPerLayer = Math.max(1, Math.ceil(count / 4));
       const slotSpread = slotsPerLayer > 1 ? slotIdx / (slotsPerLayer - 1) - 0.5 : 0;
 
-      const lx = anchorX + slotSpread * (isCompact ? 2.1 : 2.85);
-      const ly = (layerIdx - 1.5) * 1.12;
-      const lz = slotIdx % 2 === 0 ? -0.58 : 0.58;
+      const lx = anchorX + slotSpread * (isPortrait ? 1.75 : isCompact ? 2.1 : 2.85);
+      const layerGap = isPortrait ? 0.85 : 1.12;
+      const ly = (isPortrait ? anchorY : 0) + (layerIdx - 1.5) * layerGap;
+      const lz = slotIdx % 2 === 0 ? (isPortrait ? -0.44 : -0.58) : isPortrait ? 0.44 : 0.58;
 
       targetPos.set(
         THREE.MathUtils.lerp(rx, lx, foldT),
@@ -531,7 +558,9 @@ function RibbonRig({
       mesh.position.copy(targetPos);
       mesh.quaternion.copy(targetQuat);
       mesh.scale.setScalar(
-        THREE.MathUtils.lerp(isCompact ? 0.78 : 0.96, isCompact ? 0.52 : 0.62, foldT)
+        isPortrait
+          ? THREE.MathUtils.lerp(0.62, 0.44, foldT)
+          : THREE.MathUtils.lerp(isCompact ? 0.78 : 0.96, isCompact ? 0.52 : 0.62, foldT)
       );
 
       // Depth-of-field fade falloff (continuous across all progress values)
@@ -553,17 +582,21 @@ function RibbonRig({
     }
 
     const graphReveal = easeInOutCubic(THREE.MathUtils.clamp((foldT - 0.35) / 0.65, 0, 1));
+    const graphScale = isPortrait ? 0.76 : 1;
+    const graphY = isPortrait ? anchorY - 0.04 : anchorY - 0.05;
     if (linkGroupRef.current) {
-      linkGroupRef.current.position.set(anchorX, anchorY - 0.05, 0);
+      linkGroupRef.current.position.set(anchorX, graphY, 0);
       linkGroupRef.current.rotation.y = 0.22;
+      linkGroupRef.current.scale.setScalar(graphScale);
       linkGroupRef.current.visible = graphReveal > 0.01;
     }
     if (linkMatRef.current) {
       linkMatRef.current.opacity = graphReveal * 0.55;
     }
     if (dotInstRef.current) {
-      dotInstRef.current.position.set(anchorX, anchorY - 0.05, 0);
+      dotInstRef.current.position.set(anchorX, graphY, 0);
       dotInstRef.current.rotation.y = 0.22;
+      dotInstRef.current.scale.setScalar(graphScale);
       dotInstRef.current.visible = graphReveal > 0.01;
     }
     if (dotMatRef.current) {
@@ -594,7 +627,7 @@ function RibbonRig({
 
   return (
     <>
-      <fog attach="fog" args={["#EBF0E9", 8.5, 19.5]} />
+      <fog ref={fogRef} attach="fog" args={["#EBF0E9", 8.5, 19.5]} />
       <hemisphereLight args={["#FFFFFF", "#C9DF9A", 1.18]} />
       <directionalLight position={[6, 8, 9]} intensity={1.32} color="#FFFFFF" />
       <directionalLight position={[-7, 3, -5]} intensity={0.72} color="#D4F57A" />

@@ -100,7 +100,7 @@ export function ReadingPanel({
   if (!node) {
     return (
       <aside
-        className="font-sage flex h-full w-full flex-col items-center justify-center border-l p-8 text-center"
+        className="font-sage flex h-full min-h-0 w-full flex-col items-center justify-center border-t p-6 text-center md:border-t-0 md:border-l md:p-8"
         style={{
           backgroundColor: ATLAS_PALETTE.panelBg,
           color: ATLAS_PALETTE.textMuted,
@@ -120,14 +120,14 @@ export function ReadingPanel({
 
   return (
     <aside
-      className="font-sage flex h-full w-full flex-col border-l"
+      className="font-sage flex h-full min-h-0 w-full flex-col border-t md:border-t-0 md:border-l"
       style={{
         backgroundColor: ATLAS_PALETTE.panelBg,
         color: ATLAS_PALETTE.text,
         borderColor: ATLAS_PALETTE.panelBorder,
       }}
     >
-      <div className="flex-1 overflow-y-auto px-6 py-6">
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 md:px-6 md:py-6">
         <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
           <span
             className="rounded-full border px-2.5 py-0.5 font-medium"
@@ -530,7 +530,7 @@ export function ReadingPanel({
       </div>
 
       <div
-        className="shrink-0 border-t px-6 py-4"
+        className="shrink-0 border-t px-4 py-3 md:px-6 md:py-4"
         style={{
           backgroundColor: ATLAS_PALETTE.panelBgSolid,
           borderColor: ATLAS_PALETTE.panelBorder,
@@ -544,7 +544,7 @@ export function ReadingPanel({
           {isUnderstood && <Check className="h-4 w-4" />}
           {isUnderstood ? "Marked Understood" : "I understand"}
         </BracketButton>
-        <p className="mt-2.5 text-[11px] leading-snug" style={{ color: ATLAS_PALETTE.textMuted }}>
+        <p className="mt-1.5 text-[10.5px] leading-snug md:mt-2.5 md:text-[11px]" style={{ color: ATLAS_PALETTE.textMuted }}>
           Lime is understood. White is unknown. Coral is what you still need before the selected
           concept. Ring marks external concepts.
         </p>

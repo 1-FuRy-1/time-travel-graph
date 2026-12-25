@@ -373,11 +373,11 @@ export default function LandingPage() {
       {/* Hero text block (updated via DOM ref, GPU-composited) */}
       <section
         ref={heroRef}
-        className="fixed inset-y-0 left-0 z-20 flex w-full max-w-xl flex-col justify-between px-6 pt-28 pb-10 will-change-transform sm:px-12"
+        className="fixed inset-y-0 left-0 z-20 flex w-full max-w-xl flex-col justify-start px-6 pt-24 pb-6 will-change-transform sm:px-12 md:justify-between md:pt-28 md:pb-10"
       >
-        <div className="my-auto space-y-6">
+        <div className="space-y-4 md:my-auto md:space-y-6">
           <h1
-            className="text-[clamp(2.85rem,6vw,5.25rem)] leading-[0.98] font-semibold tracking-[-0.035em]"
+            className="text-[clamp(2.35rem,9vw,3.1rem)] leading-[0.98] font-semibold tracking-[-0.035em] md:text-[clamp(2.85rem,6vw,5.25rem)]"
             style={{ color: SAGE_PALETTE.ink }}
           >
             Notes become
@@ -385,7 +385,7 @@ export default function LandingPage() {
           </h1>
 
           <p
-            className="max-w-sm text-[14.5px] leading-[1.6] font-normal"
+            className="max-w-sm text-[14px] leading-[1.55] font-normal md:text-[14.5px] md:leading-[1.6]"
             style={{ color: SAGE_PALETTE.inkSoft }}
           >
             Turn lecture PDFs and handwritten notes into layered prerequisite maps.
@@ -398,12 +398,12 @@ export default function LandingPage() {
         id="sign-in"
         ref={closingRef}
         onFocusCapture={() => scrollToEndRef.current?.()}
-        className="fixed inset-y-0 left-0 z-20 flex w-full max-w-2xl flex-col justify-center px-6 will-change-transform sm:px-12"
+        className="fixed inset-y-0 left-0 z-20 flex w-full max-w-2xl flex-col justify-start px-6 pt-24 pb-6 will-change-transform sm:px-12 md:justify-center md:pt-0 md:pb-0"
         style={{ opacity: 0, pointerEvents: "none", transform: "translate3d(0, 22px, 0)" }}
       >
-        <div className="space-y-6">
+        <div className="space-y-4 md:space-y-6">
           <h2
-            className="text-[clamp(2.1rem,4.1vw,3.55rem)] leading-[1.04] font-semibold tracking-[-0.03em] text-balance"
+            className="text-[clamp(1.95rem,7.2vw,2.6rem)] leading-[1.04] font-semibold tracking-[-0.03em] text-balance md:text-[clamp(2.1rem,4.1vw,3.55rem)]"
             style={{ color: SAGE_PALETTE.ink }}
           >
             Every idea,
@@ -412,7 +412,7 @@ export default function LandingPage() {
           </h2>
 
           <p
-            className="max-w-sm text-[14.5px] leading-[1.6]"
+            className="max-w-sm text-[13.5px] leading-[1.55] md:text-[14.5px] md:leading-[1.6]"
             style={{ color: SAGE_PALETTE.inkSoft }}
           >
             Mark what you understand. Get rigorous, PDF-grounded explanations that build strictly

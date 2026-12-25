@@ -14,7 +14,12 @@ import {
   type StaircaseNodeLayout,
   type StaircaseTileData,
 } from "@/lib/staircase-layout";
-import { clampCameraPan, computeZoomLimits } from "@/lib/staircase-zoom";
+import {
+  clampCameraPan,
+  computePinchZoom,
+  computeTwoFingerPan,
+  computeZoomLimits,
+} from "@/lib/staircase-zoom";
 import type { ConceptEdge, StoredDocument } from "@/types/graph";
 
 interface StaircaseCanvasProps {
@@ -257,11 +262,12 @@ function solveFittedCamera(
   const aspect = safeW / safeH;
 
   // Dynamic safe NDC rectangle measured from actual pixel margins:
-  // Top clears Reset view / Replay intro bar (~52px) + breathing room (20px) = 72px!
-  const padLeftPx = 22;
-  const padRightPx = 22;
-  const padTopPx = 74;
-  const padBottomPx = 22;
+  // Top clears Reset view / Replay intro bar (~52px + breathing room).
+  const isShortPane = safeH < 520;
+  const padLeftPx = isShortPane ? 14 : 22;
+  const padRightPx = isShortPane ? 14 : 22;
+  const padTopPx = isShortPane ? 54 : 74;
+  const padBottomPx = isShortPane ? 14 : 22;
 
   const safeMinX = -1 + (padLeftPx / safeW) * 2;
   const safeMaxX = 1 - (padRightPx / safeW) * 2;
@@ -1219,7 +1225,7 @@ export function StaircaseCanvas({
     const onMq = (e: MediaQueryListEvent) => sync(e.matches);
     mq.addEventListener("change", onMq);
 
-    const onResize = () => setIsCompact(window.innerWidth < 700);
+    const onResize = () => setIsCompact(window.innerWidth < 768);
     onResize();
     window.addEventListener("resize", onResize);
 
@@ -1272,23 +1278,142 @@ export function StaircaseCanvas({
     };
   }, [layout.nodes.length]);
 
-  // Drag + reliable click selection via direct raycast (logs hit diagnostics in dev console)
-  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if ((e.target as HTMLElement).closest("[data-atlas-control='true']")) return;
-    const downX = e.clientX;
-    const downY = e.clientY;
-    let lastX = downX;
-    let lastY = downY;
-    let moved = 0;
-    const isPan = e.shiftKey || e.button === 2 || e.button === 1;
-    const downEl = document.elementFromPoint(downX, downY);
+  // Multi-touch pointer tracking (1-finger orbit/tap, 2-finger pinch-zoom + pan)
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const gestureRef = useRef<{
+    singleId: number | null;
+    downX: number;
+    downY: number;
+    lastX: number;
+    lastY: number;
+    downEl: Element | null;
+    moved: number;
+    isPan: boolean;
+    wasMultiTouch: boolean;
+    prevPinchDist: number;
+    prevMidX: number;
+    prevMidY: number;
+  }>({
+    singleId: null,
+    downX: 0,
+    downY: 0,
+    lastX: 0,
+    lastY: 0,
+    downEl: null,
+    moved: 0,
+    isPan: false,
+    wasMultiTouch: false,
+    prevPinchDist: 0,
+    prevMidX: 0,
+    prevMidY: 0,
+  });
+  const listenersAttachedRef = useRef(false);
 
-    const onMove = (ev: PointerEvent) => {
-      const dx = ev.clientX - lastX;
-      const dy = ev.clientY - lastY;
-      moved += Math.abs(dx) + Math.abs(dy);
-      if (moved > 6) userMovedCamRef.current = true;
-      if (isPan) {
+  const handlePointerWindowMoveRef = useRef<((ev: PointerEvent) => void) | null>(null);
+  const handlePointerWindowEndRef = useRef<((ev: PointerEvent) => void) | null>(null);
+
+  const boundWindowMove = useCallback((ev: PointerEvent) => {
+    handlePointerWindowMoveRef.current?.(ev);
+  }, []);
+
+  const boundWindowEnd = useCallback((ev: PointerEvent) => {
+    handlePointerWindowEndRef.current?.(ev);
+  }, []);
+
+  const detachWindowPointerListeners = useCallback(() => {
+    if (!listenersAttachedRef.current) return;
+    listenersAttachedRef.current = false;
+    window.removeEventListener("pointermove", boundWindowMove);
+    window.removeEventListener("pointerup", boundWindowEnd);
+    window.removeEventListener("pointercancel", boundWindowEnd);
+  }, [boundWindowEnd, boundWindowMove]);
+
+  useEffect(() => {
+    return () => {
+      detachWindowPointerListeners();
+      activePointersRef.current.clear();
+    };
+  }, [detachWindowPointerListeners]);
+
+  const handleSelectWithFrame = useCallback(
+    (nodeId: string) => {
+      if (introActive) skipIntro();
+      onSelectNode(nodeId);
+      ensureNodeVisibleRef.current?.(nodeId);
+    },
+    [introActive, onSelectNode, skipIntro]
+  );
+
+  // Sync latest window pointer handlers without re-binding listeners mid-gesture
+  useEffect(() => {
+    handlePointerWindowMoveRef.current = (ev: PointerEvent) => {
+      const pointers = activePointersRef.current;
+      if (!pointers.has(ev.pointerId)) return;
+      pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+      const g = gestureRef.current;
+
+      if (pointers.size >= 2) {
+        const [p1, p2] = Array.from(pointers.values());
+        const nextDist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+        const nextMidX = (p1.x + p2.x) * 0.5;
+        const nextMidY = (p1.y + p2.y) * 0.5;
+
+        if (!g.wasMultiTouch || g.prevPinchDist <= 0) {
+          g.wasMultiTouch = true;
+          g.moved = 999;
+          g.prevPinchDist = nextDist;
+          g.prevMidX = nextMidX;
+          g.prevMidY = nextMidY;
+          userMovedCamRef.current = true;
+          return;
+        }
+
+        userMovedCamRef.current = true;
+        g.moved = 999;
+        camTargetRef.current.zoom = computePinchZoom({
+          currentZoom: camTargetRef.current.zoom,
+          prevDist: g.prevPinchDist,
+          nextDist,
+          nodeCount: layout.nodes.length,
+          baseDist: fittedCamRef.current.dist,
+        });
+
+        const panNext = computeTwoFingerPan({
+          prevMidX: g.prevMidX,
+          prevMidY: g.prevMidY,
+          nextMidX,
+          nextMidY,
+          currentTargetX: camTargetRef.current.targetX,
+          currentTargetY: camTargetRef.current.targetY,
+          currentTargetZ: camTargetRef.current.targetZ,
+          currentDist: camCurrentRef.current.dist,
+          currentZoom: camTargetRef.current.zoom,
+          az: camCurrentRef.current.az,
+          minX: layout.minX,
+          maxX: layout.maxX,
+          minPanY: layout.minPanY,
+          maxPanY: layout.maxPanY,
+          minZ: layout.minZ,
+          maxZ: layout.maxZ,
+          nodeCount: layout.nodes.length,
+        });
+        camTargetRef.current.targetX = panNext.targetX;
+        camTargetRef.current.targetY = panNext.targetY;
+        camTargetRef.current.targetZ = panNext.targetZ;
+
+        g.prevPinchDist = nextDist;
+        g.prevMidX = nextMidX;
+        g.prevMidY = nextMidY;
+        return;
+      }
+
+      if (ev.pointerId !== g.singleId) return;
+      const dx = ev.clientX - g.lastX;
+      const dy = ev.clientY - g.lastY;
+      g.moved += Math.abs(dx) + Math.abs(dy);
+      if (g.moved > 6) userMovedCamRef.current = true;
+
+      if (g.isPan) {
         const panScale = Math.max(
           0.25,
           Math.min(1.4, (camCurrentRef.current.dist * camCurrentRef.current.zoom) / 48)
@@ -1317,16 +1442,48 @@ export function StaircaseCanvas({
         camTargetRef.current.az = Math.max(-0.85, Math.min(0.85, camTargetRef.current.az - dx * 0.005));
         camTargetRef.current.pol = Math.max(0.24, Math.min(1.18, camTargetRef.current.pol + dy * 0.004));
       }
-      lastX = ev.clientX;
-      lastY = ev.clientY;
+      g.lastX = ev.clientX;
+      g.lastY = ev.clientY;
     };
 
-    const onUp = (ev: PointerEvent) => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onUp);
+    handlePointerWindowEndRef.current = (ev: PointerEvent) => {
+      const pointers = activePointersRef.current;
+      if (!pointers.has(ev.pointerId)) return;
+      pointers.delete(ev.pointerId);
+      const g = gestureRef.current;
 
-      if (moved <= 6) {
+      if (pointers.size >= 2) {
+        const [p1, p2] = Array.from(pointers.values());
+        g.prevPinchDist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+        g.prevMidX = (p1.x + p2.x) * 0.5;
+        g.prevMidY = (p1.y + p2.y) * 0.5;
+        g.wasMultiTouch = true;
+        g.moved = 999;
+        return;
+      }
+
+      if (pointers.size === 1) {
+        // Transitioning 2 -> 1 finger: reset drag origin & suppress tap so there is no camera jump
+        const entry = pointers.entries().next().value as [number, { x: number; y: number }];
+        g.singleId = entry[0];
+        g.lastX = entry[1].x;
+        g.lastY = entry[1].y;
+        g.isPan = false;
+        g.wasMultiTouch = true;
+        g.moved = 999;
+        g.prevPinchDist = 0;
+        return;
+      }
+
+      detachWindowPointerListeners();
+      const shouldPick = ev.type === "pointerup" && !g.wasMultiTouch && g.moved <= 6;
+      const downEl = g.downEl;
+      const moved = g.moved;
+      g.singleId = null;
+      g.downEl = null;
+      g.prevPinchDist = 0;
+
+      if (shouldPick) {
         const upEl = document.elementFromPoint(ev.clientX, ev.clientY);
         const picked = pickStarAtClientRef.current?.(ev.clientX, ev.clientY, 0.96) ?? null;
         if (process.env.NODE_ENV !== "production") {
@@ -1345,20 +1502,50 @@ export function StaircaseCanvas({
         }
       }
     };
+  }, [detachWindowPointerListeners, handleSelectWithFrame, introActive, layout, skipIntro]);
 
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onUp);
+  // Drag + pinch-zoom + 2-finger pan + reliable click selection via direct raycast
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest("[data-atlas-control='true']")) return;
+    const pointers = activePointersRef.current;
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    const g = gestureRef.current;
+    if (pointers.size === 1) {
+      g.singleId = e.pointerId;
+      g.downX = e.clientX;
+      g.downY = e.clientY;
+      g.lastX = e.clientX;
+      g.lastY = e.clientY;
+      g.downEl = document.elementFromPoint(e.clientX, e.clientY);
+      g.moved = 0;
+      g.isPan = e.shiftKey || e.button === 2 || e.button === 1;
+      g.wasMultiTouch = false;
+      g.prevPinchDist = 0;
+    } else if (pointers.size >= 2) {
+      const [p1, p2] = Array.from(pointers.values());
+      g.wasMultiTouch = true;
+      g.moved = 999;
+      g.prevPinchDist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+      g.prevMidX = (p1.x + p2.x) * 0.5;
+      g.prevMidY = (p1.y + p2.y) * 0.5;
+      userMovedCamRef.current = true;
+    }
+
+    if (!listenersAttachedRef.current) {
+      listenersAttachedRef.current = true;
+      window.addEventListener("pointermove", boundWindowMove);
+      window.addEventListener("pointerup", boundWindowEnd);
+      window.addEventListener("pointercancel", boundWindowEnd);
+    }
   };
 
-  const handleSelectWithFrame = useCallback(
-    (nodeId: string) => {
-      if (introActive) skipIntro();
-      onSelectNode(nodeId);
-      ensureNodeVisibleRef.current?.(nodeId);
-    },
-    [introActive, onSelectNode, skipIntro]
-  );
+  const handlePointerLeave = (e: React.PointerEvent<HTMLDivElement>) => {
+    // Clean up stray uncaptured mouse pointers on leave while keeping active touch drags alive
+    if (e.pointerType === "mouse" && e.buttons === 0 && activePointersRef.current.has(e.pointerId)) {
+      handlePointerWindowEndRef.current?.(e.nativeEvent);
+    }
+  };
 
   const handleIntroSettled = useCallback(() => {
     setIntroActive(false);
@@ -1379,6 +1566,7 @@ export function StaircaseCanvas({
           "radial-gradient(circle at 10% 85%, #dcf58a 0, transparent 50%), #eef2ec",
       }}
       onPointerDown={handlePointerDown}
+      onPointerLeave={handlePointerLeave}
     >
       <Canvas
         frameloop={frameloop}

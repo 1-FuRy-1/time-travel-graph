@@ -266,7 +266,7 @@ export function AtlasViewer({
 
   return (
     <div
-      className="font-sage flex h-screen w-screen flex-col overflow-hidden"
+      className="font-sage flex h-screen h-[100dvh] w-screen flex-col overflow-hidden"
       style={{ background: ATLAS_PALETTE.backdropGradient }}
     >
       <TopBar
@@ -286,8 +286,8 @@ export function AtlasViewer({
 
       <ReconnectDriveBanner theme="sage" />
 
-      <main className="flex min-h-0 flex-1 overflow-hidden max-[700px]:flex-col">
-        <section className="h-full w-1/2 min-w-0 max-[700px]:h-[62%] max-[700px]:w-full">
+      <main className="flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
+        <section className="min-h-0 w-full min-w-0 flex-1 basis-1/2 md:h-full md:w-1/2 md:flex-none md:basis-auto">
           {viewMode === "staircase" ? (
             <StaircaseCanvas
               doc={doc}
@@ -312,7 +312,7 @@ export function AtlasViewer({
           )}
         </section>
 
-        <section className="flex h-full w-1/2 min-w-0 flex-col max-[700px]:h-[38%] max-[700px]:w-full">
+        <section className="flex min-h-0 w-full min-w-0 flex-1 basis-1/2 flex-col md:h-full md:w-1/2 md:flex-none md:basis-auto">
           <ReadingPanel
             node={selectedNode}
             explanation={activeExplanation}

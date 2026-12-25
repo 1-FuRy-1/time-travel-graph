@@ -60,3 +60,73 @@ export function clampCameraPan(params: {
 
   return { targetX: clampedX, targetY: clampedY, targetZ: clampedZ };
 }
+
+/**
+ * Computes updated camera zoom factor from a two-finger pinch gesture.
+ * Spreading fingers apart (`nextDist > prevDist`) reduces zoom multiplier (zooms in);
+ * pinching together (`nextDist < prevDist`) increases it (zooms out).
+ */
+export function computePinchZoom(params: {
+  currentZoom: number;
+  prevDist: number;
+  nextDist: number;
+  nodeCount: number;
+  baseDist: number;
+}): number {
+  const { currentZoom, prevDist, nextDist, nodeCount, baseDist } = params;
+  const { minZoom, maxZoom } = computeZoomLimits(nodeCount, baseDist);
+  if (prevDist <= 0 || nextDist <= 0 || !Number.isFinite(prevDist) || !Number.isFinite(nextDist)) {
+    return Math.max(minZoom, Math.min(maxZoom, currentZoom));
+  }
+  const scaled = currentZoom * (prevDist / nextDist);
+  return Math.max(minZoom, Math.min(maxZoom, scaled));
+}
+
+/**
+ * Applies a two-finger midpoint pan delta using the exact same distance-scaled
+ * projection and clamping as desktop `Shift+drag` panning.
+ */
+export function computeTwoFingerPan(params: {
+  prevMidX: number;
+  prevMidY: number;
+  nextMidX: number;
+  nextMidY: number;
+  currentTargetX: number;
+  currentTargetY: number;
+  currentTargetZ: number;
+  currentDist: number;
+  currentZoom: number;
+  az: number;
+  minX: number;
+  maxX: number;
+  minPanY: number;
+  maxPanY: number;
+  minZ: number;
+  maxZ: number;
+  nodeCount: number;
+}): { targetX: number; targetY: number; targetZ: number } {
+  const dx = params.nextMidX - params.prevMidX;
+  const dy = params.nextMidY - params.prevMidY;
+  const panScale = Math.max(
+    0.25,
+    Math.min(1.4, (params.currentDist * params.currentZoom) / 48)
+  );
+  const cosAz = Math.cos(params.az);
+  const sinAz = Math.sin(params.az);
+
+  return clampCameraPan({
+    targetX: params.currentTargetX - dx * 0.045 * panScale * cosAz,
+    targetY: params.currentTargetY + dy * 0.04 * panScale,
+    targetZ:
+      params.currentTargetZ -
+      dy * 0.075 * panScale +
+      dx * 0.045 * panScale * sinAz,
+    minX: params.minX,
+    maxX: params.maxX,
+    minPanY: params.minPanY,
+    maxPanY: params.maxPanY,
+    minZ: params.minZ,
+    maxZ: params.maxZ,
+    nodeCount: params.nodeCount,
+  });
+}
