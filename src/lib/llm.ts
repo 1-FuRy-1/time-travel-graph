@@ -128,35 +128,6 @@ function parseGeminiSdkError(error: unknown, secretKey?: string): ParsedGeminiEr
   return { status, code, message, details };
 }
 
-function measureContentsSize(
-  contents: Parameters<GoogleGenAI["models"]["generateContent"]>[0]["contents"]
-): { chars: number; bytes: number; parts: number } {
-  if (typeof contents === "string") {
-    return { chars: contents.length, bytes: Buffer.byteLength(contents, "utf8"), parts: 1 };
-  }
-  if (!Array.isArray(contents)) {
-    return { chars: 0, bytes: 0, parts: 0 };
-  }
-  let chars = 0;
-  let bytes = 0;
-  for (const part of contents) {
-    if (typeof part === "string") {
-      chars += part.length;
-      bytes += Buffer.byteLength(part, "utf8");
-    } else if (part && typeof part === "object") {
-      const p = part as { text?: unknown; inlineData?: { data?: unknown } };
-      if (typeof p.text === "string") {
-        chars += p.text.length;
-        bytes += Buffer.byteLength(p.text, "utf8");
-      }
-      if (typeof p.inlineData?.data === "string") {
-        bytes += Math.ceil((p.inlineData.data.length * 3) / 4);
-      }
-    }
-  }
-  return { chars, bytes, parts: contents.length };
-}
-
 function isTransientStatus(status: number): boolean {
   return status === 408 || status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
 }
@@ -316,8 +287,6 @@ async function generateContentWithFallback(params: {
   context?: GeminiCallContext;
 }): Promise<{ text: string; model: string }> {
   const models = params.models ?? GEMINI_MODEL_CHAIN;
-  const stepLabel = params.context?.step ?? "unknown";
-  const chunkLabel = params.context?.chunk ?? "n/a";
   let lastParsed: ParsedGeminiError = {
     status: 500,
     code: "UNKNOWN",
@@ -339,13 +308,6 @@ async function generateContentWithFallback(params: {
       } catch (err) {
         const parsed = parseGeminiSdkError(err, params.apiKey);
         lastParsed = parsed;
-
-        // TEMP diagnostic metadata (no API keys, no PDF text)
-        const size = measureContentsSize(params.contents);
-        const thinkingLevel = params.config.thinkingConfig?.thinkingLevel ?? "none";
-        console.error(
-          `[gemini] step=${stepLabel} chunk=${chunkLabel} model=${model} attempt=${attempt}/${GEMINI_MAX_RETRIES_PER_MODEL} inputChars=${size.chars} inputBytes=${size.bytes} parts=${size.parts} mime=${params.config.responseMimeType ?? "none"} hasSchema=${Boolean(params.config.responseSchema)} thinking=${thinkingLevel} status=${parsed.status} code=${parsed.code}: ${parsed.message}${parsed.details ? ` details=${parsed.details}` : ""}`
-        );
 
         // Fail immediately on invalid API keys or permission errors — no retry, no fallback.
         // Normalize auth-related 400 (e.g. API_KEY_INVALID) to 401 so clients handle it consistently.
