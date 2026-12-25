@@ -231,7 +231,7 @@ export function FolderSetupCard({ onComplete }: FolderSetupCardProps) {
         </h2>
         <p className="font-atlas-sans mt-1 text-sm" style={{ color: ATLAS_PALETTE.textMuted }}>
           Star Atlas saves your PDFs, graphs, explanations, and progress in the folder you choose
-          using the <code>drive.file</code> scope.
+          in your own Google Drive.
         </p>
       </div>
 

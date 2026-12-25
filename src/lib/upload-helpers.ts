@@ -29,6 +29,83 @@ async function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+export function getDefaultPageRange(
+  numPages: number,
+  maxPagesPerRun = 200
+): { startPage: number; endPage: number; hasRemainingPages: boolean } {
+  const safeTotal = Math.max(0, Math.floor(numPages));
+  const safeMax = Math.max(1, Math.floor(maxPagesPerRun));
+  if (safeTotal === 0) {
+    return { startPage: 1, endPage: 1, hasRemainingPages: false };
+  }
+  const endPage = Math.min(safeTotal, safeMax);
+  return {
+    startPage: 1,
+    endPage,
+    hasRemainingPages: safeTotal > safeMax,
+  };
+}
+
+export type PageRangeValidationResult =
+  | { valid: true; startPage: number; endPage: number }
+  | { valid: false; error: string };
+
+export function validatePageRangeInputs(params: {
+  startInput: string;
+  endInput: string;
+  totalPages: number;
+  maxPagesPerRun: number;
+}): PageRangeValidationResult {
+  const { startInput, endInput, totalPages, maxPagesPerRun } = params;
+  const startRaw = startInput.trim();
+  const endRaw = endInput.trim();
+
+  if (!startRaw || !/^\d+$/.test(startRaw)) {
+    return { valid: false, error: "Enter a whole number for the start page." };
+  }
+  if (!endRaw || !/^\d+$/.test(endRaw)) {
+    return { valid: false, error: "Enter a whole number for the end page." };
+  }
+
+  const startPage = Number(startRaw);
+  const endPage = Number(endRaw);
+
+  if (startPage < 1 || (totalPages > 0 && startPage > totalPages)) {
+    return {
+      valid: false,
+      error:
+        totalPages > 0
+          ? `Start page must be between 1 and ${totalPages}.`
+          : "Start page must be at least 1.",
+    };
+  }
+  if (endPage < 1 || (totalPages > 0 && endPage > totalPages)) {
+    return {
+      valid: false,
+      error:
+        totalPages > 0
+          ? `End page must be between 1 and ${totalPages}.`
+          : "End page must be at least 1.",
+    };
+  }
+  if (endPage < startPage) {
+    return {
+      valid: false,
+      error: "End page must be greater than or equal to the start page.",
+    };
+  }
+
+  const sliceCount = endPage - startPage + 1;
+  if (sliceCount > maxPagesPerRun) {
+    return {
+      valid: false,
+      error: `Selected range (${sliceCount} pages) exceeds the ${maxPagesPerRun}-page limit per run. Select a smaller range first.`,
+    };
+  }
+
+  return { valid: true, startPage, endPage };
+}
+
 export async function formatApiError(res: Response, label: string): Promise<string> {
   let code = "";
   let detail = "";

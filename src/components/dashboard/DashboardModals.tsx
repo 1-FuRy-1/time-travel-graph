@@ -22,8 +22,10 @@ import {
   type SlicedPdfPage,
 } from "@/lib/pdf-client";
 import {
+  getDefaultPageRange,
   postJsonWithRetry,
   savePreparedGraphToDrive,
+  validatePageRangeInputs,
   type PreparedDriveSave,
 } from "@/lib/upload-helpers";
 import { SAGE_PALETTE } from "@/styles/sage-tokens";
@@ -125,8 +127,9 @@ export function PdfIngestModal({
   const [file, setFile] = useState<File | null>(null);
   const [totalPages, setTotalPages] = useState<number>(0);
   const [title, setTitle] = useState(mode === "attach" ? targetEntry?.title ?? "" : "");
-  const [startPage, setStartPage] = useState(1);
-  const [endPage, setEndPage] = useState(1);
+  const [startPageInput, setStartPageInput] = useState("1");
+  const [endPageInput, setEndPageInput] = useState("1");
+  const [pageRangeError, setPageRangeError] = useState<string | null>(null);
   const [forceOcr, setForceOcr] = useState(false);
 
   const [inspecting, setInspecting] = useState(false);
@@ -189,11 +192,13 @@ export function PdfIngestModal({
     }
 
     setInspecting(true);
+    setPageRangeError(null);
     try {
       const info = await inspectPdfFile(selected);
+      const defaults = getDefaultPageRange(info.numPages, limits.MAX_TOTAL_PAGES_PER_RUN);
       setTotalPages(info.numPages);
-      setStartPage(1);
-      setEndPage(Math.min(info.numPages, 13));
+      setStartPageInput(String(defaults.startPage));
+      setEndPageInput(String(defaults.endPage));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not read PDF file.");
       setFile(null);
@@ -226,17 +231,19 @@ export function PdfIngestModal({
       return;
     }
 
-    const sliceCount = endPage - startPage + 1;
-    if (startPage < 1 || endPage < startPage || (totalPages > 0 && endPage > totalPages)) {
-      setError("Enter a valid page range within the PDF.");
+    const rangeCheck = validatePageRangeInputs({
+      startInput: startPageInput,
+      endInput: endPageInput,
+      totalPages,
+      maxPagesPerRun: limits.MAX_TOTAL_PAGES_PER_RUN,
+    });
+    if (!rangeCheck.valid) {
+      setPageRangeError(rangeCheck.error);
+      setError(rangeCheck.error);
       return;
     }
-    if (sliceCount > limits.MAX_TOTAL_PAGES_PER_RUN) {
-      setError(
-        `Selected range (${sliceCount} pages) exceeds the ${limits.MAX_TOTAL_PAGES_PER_RUN}-page safety limit per run. Select a smaller range first.`
-      );
-      return;
-    }
+    setPageRangeError(null);
+    const { startPage, endPage } = rangeCheck;
 
     const runKey = `${file.name}:${file.size}:${file.lastModified}:${startPage}-${endPage}:${forceOcr}`;
     if (!resumeRef.current || resumeRef.current.runKey !== runKey) {
@@ -677,62 +684,117 @@ export function PdfIngestModal({
                   Page Range
                 </span>
                 <span style={{ color: SAGE_PALETTE.inkMuted }}>
-                  Up to 200 pages. Large scans can take 10 minutes or more.
+                  Up to {limits.MAX_TOTAL_PAGES_PER_RUN} pages. Large scanned PDFs can take up to an
+                  hour — please keep this tab open.
                 </span>
               </div>
 
+              {totalPages > limits.MAX_TOTAL_PAGES_PER_RUN && (
+                <p
+                  className="text-xs leading-relaxed"
+                  style={{ color: SAGE_PALETTE.inkSoft }}
+                >
+                  This PDF has {totalPages} pages. Pages 1–{limits.MAX_TOTAL_PAGES_PER_RUN} are
+                  selected now; remaining pages can be added afterwards with Attach PDF.
+                </p>
+              )}
+
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <label className="mb-1 block text-[11px]" style={{ color: SAGE_PALETTE.inkMuted }}>
+                  <label
+                    htmlFor="pdf-start-page"
+                    className="mb-1 block text-[11px]"
+                    style={{ color: SAGE_PALETTE.inkMuted }}
+                  >
                     Start page
                   </label>
                   <input
-                    type="number"
-                    min={1}
-                    max={totalPages}
-                    value={startPage}
+                    id="pdf-start-page"
+                    type="text"
+                    inputMode="numeric"
+                    value={startPageInput}
                     disabled={running}
+                    aria-invalid={Boolean(pageRangeError)}
                     onChange={(e) => {
                       if (running || submittingRef.current) return;
-                      const v = Math.max(1, Number(e.target.value) || 1);
-                      setStartPage(v);
+                      setStartPageInput(e.target.value);
+                      setPageRangeError(null);
                       setHasResumableState(false);
                       setHasPreparedSave(false);
                       resumeRef.current = null;
                     }}
+                    onBlur={() => {
+                      if (running || submittingRef.current) return;
+                      const check = validatePageRangeInputs({
+                        startInput: startPageInput,
+                        endInput: endPageInput,
+                        totalPages,
+                        maxPagesPerRun: limits.MAX_TOTAL_PAGES_PER_RUN,
+                      });
+                      setPageRangeError(check.valid ? null : check.error);
+                    }}
                     className="w-full border-b bg-transparent py-1.5 text-xs tabular-nums outline-none focus:border-[#141812] disabled:cursor-not-allowed disabled:opacity-50"
                     style={{
-                      borderColor: SAGE_PALETTE.hairlineStrong,
+                      borderColor: pageRangeError ? SAGE_PALETTE.error : SAGE_PALETTE.hairlineStrong,
                       color: SAGE_PALETTE.ink,
                     }}
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11px]" style={{ color: SAGE_PALETTE.inkMuted }}>
+                  <label
+                    htmlFor="pdf-end-page"
+                    className="mb-1 block text-[11px]"
+                    style={{ color: SAGE_PALETTE.inkMuted }}
+                  >
                     End page
                   </label>
                   <input
-                    type="number"
-                    min={startPage}
-                    max={totalPages}
-                    value={endPage}
+                    id="pdf-end-page"
+                    type="text"
+                    inputMode="numeric"
+                    value={endPageInput}
                     disabled={running}
+                    aria-invalid={Boolean(pageRangeError)}
                     onChange={(e) => {
                       if (running || submittingRef.current) return;
-                      const v = Math.min(totalPages, Math.max(startPage, Number(e.target.value) || startPage));
-                      setEndPage(v);
+                      setEndPageInput(e.target.value);
+                      setPageRangeError(null);
                       setHasResumableState(false);
                       setHasPreparedSave(false);
                       resumeRef.current = null;
                     }}
+                    onBlur={() => {
+                      if (running || submittingRef.current) return;
+                      const check = validatePageRangeInputs({
+                        startInput: startPageInput,
+                        endInput: endPageInput,
+                        totalPages,
+                        maxPagesPerRun: limits.MAX_TOTAL_PAGES_PER_RUN,
+                      });
+                      setPageRangeError(check.valid ? null : check.error);
+                    }}
                     className="w-full border-b bg-transparent py-1.5 text-xs tabular-nums outline-none focus:border-[#141812] disabled:cursor-not-allowed disabled:opacity-50"
                     style={{
-                      borderColor: SAGE_PALETTE.hairlineStrong,
+                      borderColor: pageRangeError ? SAGE_PALETTE.error : SAGE_PALETTE.hairlineStrong,
                       color: SAGE_PALETTE.ink,
                     }}
                   />
                 </div>
               </div>
+
+              {pageRangeError && (
+                <p
+                  role="alert"
+                  className="text-xs leading-relaxed"
+                  style={{ color: SAGE_PALETTE.error }}
+                >
+                  {pageRangeError}
+                </p>
+              )}
+
+              <p className="text-[11px] leading-relaxed" style={{ color: SAGE_PALETTE.inkMuted }}>
+                Tip: For long PDFs, one graph per topic gives a clearer graph.
+              </p>
 
               <label
                 aria-disabled={running}

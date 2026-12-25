@@ -22,8 +22,8 @@ export function SageFolderStep() {
           Choose where your notes live.
         </h2>
         <p className="text-sm leading-relaxed" style={{ color: SAGE_PALETTE.inkSoft }}>
-          Your PDFs, graphs, explanations, and progress are saved in this folder in your Google
-          Drive (<code>drive.file</code> scope).
+          Your PDFs, graphs, explanations, and progress are saved in this folder in your own
+          Google Drive.
         </p>
       </div>
 
