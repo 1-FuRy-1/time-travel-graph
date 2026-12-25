@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { BracketButton } from "@/components/ui/BracketButton";
+import { renderInlineMathToHtml, sanitizeExplanationText } from "@/lib/math-render";
 import { ATLAS_PALETTE } from "@/styles/atlas-tokens";
 import type { ConceptNode } from "@/types/graph";
 
@@ -204,7 +205,12 @@ export function TopBar({
                           }}
                           className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors hover:bg-[#d4f57a]/55"
                         >
-                          <span className="truncate font-medium text-[#141812]">{n.label}</span>
+                          <span
+                            className="truncate font-medium text-[#141812]"
+                            dangerouslySetInnerHTML={{
+                              __html: renderInlineMathToHtml(sanitizeExplanationText(n.label)),
+                            }}
+                          />
                           <span className="shrink-0 text-[10px] tabular-nums text-[#616c5b]">
                             L{n.depth}
                           </span>

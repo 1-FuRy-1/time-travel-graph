@@ -33,7 +33,7 @@ body {
 }
 
 .katex {
-  color: #141812;
+  color: inherit;
 }
 
 .katex-display {

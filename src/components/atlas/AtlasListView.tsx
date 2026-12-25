@@ -2,6 +2,7 @@
 
 import { useMemo } from "react";
 import { Check, Circle } from "lucide-react";
+import { renderInlineMathToHtml, sanitizeExplanationText } from "@/lib/math-render";
 import type { ConceptNode } from "@/types/graph";
 
 interface AtlasListViewProps {
@@ -93,7 +94,12 @@ export function AtlasListView({
                             : "rgba(20,24,18,0.35)",
                         }}
                       />
-                      <span className="truncate text-sm font-medium">{node.label}</span>
+                      <span
+                        className="truncate text-sm font-medium"
+                        dangerouslySetInnerHTML={{
+                          __html: renderInlineMathToHtml(sanitizeExplanationText(node.label)),
+                        }}
+                      />
                       {node.origin === "external" && (
                         <span
                           className="shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-medium"

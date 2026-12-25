@@ -5,6 +5,7 @@ import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import * as THREE from "three";
 import { ChevronDown, ChevronUp, RotateCcw } from "lucide-react";
 import { BracketButton } from "@/components/ui/BracketButton";
+import { renderInlineMathToHtml, sanitizeExplanationText } from "@/lib/math-render";
 import { clampFrameDelta, getCanvasDpr } from "@/lib/motion";
 import {
   TILE_HEIGHT,
@@ -1378,9 +1379,10 @@ export function StaircaseCanvas({
                 color: isSel ? "#ffffff" : "#141812",
                 borderColor: isSel ? "#141812" : "rgba(20, 24, 18, 0.14)",
               }}
-            >
-              {node.label}
-            </button>
+              dangerouslySetInnerHTML={{
+                __html: renderInlineMathToHtml(sanitizeExplanationText(node.label)),
+              }}
+            />
           );
         })}
       </div>

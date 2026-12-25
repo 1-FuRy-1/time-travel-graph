@@ -190,7 +190,7 @@ async function main() {
     assert.ok(planText.includes(line), `Plan text mismatch on line: ${line}`);
   }
   assert.equal(EXPLANATION_TUTOR_PROMPT, expectedPromptLines.join("\n"));
-  assert.equal(EXPLANATION_PROMPT_VERSION, "explain-v3");
+  assert.equal(EXPLANATION_PROMPT_VERSION, "explain-v4");
   assert.equal(GROQ_EXPLAIN_REASONING_EFFORT, "medium");
   assert.ok(
     EXPLANATION_OUTPUT_CONTRACT.includes("missingPrereqsFlagged[].reason") &&
@@ -310,12 +310,17 @@ async function main() {
     assert.notEqual(
       baseKey,
       cacheMod.computeExplainCacheKey({ ...baseKeyPayload, promptVersion: "explain-v1" }),
-      "Old explain-v1 cache keys must never be reused by explain-v3"
+      "Old explain-v1 cache keys must never be reused by explain-v4"
     );
     assert.notEqual(
       baseKey,
       cacheMod.computeExplainCacheKey({ ...baseKeyPayload, promptVersion: "explain-v2" }),
-      "Old explain-v2 cache keys must never be reused by explain-v3"
+      "Old explain-v2 cache keys must never be reused by explain-v4"
+    );
+    assert.notEqual(
+      baseKey,
+      cacheMod.computeExplainCacheKey({ ...baseKeyPayload, promptVersion: "explain-v3" }),
+      "Old explain-v3 cache keys must never be reused by explain-v4"
     );
     assert.notEqual(
       baseKey,

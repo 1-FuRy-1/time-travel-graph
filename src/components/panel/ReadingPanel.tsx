@@ -157,9 +157,10 @@ export function ReadingPanel({
           <h1
             className="text-2xl font-semibold leading-snug tracking-tight"
             style={{ color: ATLAS_PALETTE.text }}
-          >
-            {node.label}
-          </h1>
+            dangerouslySetInnerHTML={{
+              __html: renderInlineMathToHtml(sanitizeExplanationText(node.label)),
+            }}
+          />
           {explanation && onGenerateExplain && (
             <BracketButton
               onClick={canExplain ? onGenerateExplain : onOpenKeyModal}
@@ -280,9 +281,10 @@ export function ReadingPanel({
                       <div
                         className="text-sm font-semibold"
                         style={{ color: ATLAS_PALETTE.coralDark }}
-                      >
-                        {prereq.label}
-                      </div>
+                        dangerouslySetInnerHTML={{
+                          __html: renderInlineMathToHtml(sanitizeExplanationText(prereq.label)),
+                        }}
+                      />
                       <div
                         className="mt-0.5 text-xs leading-relaxed"
                         style={{ color: ATLAS_PALETTE.textSoft }}
@@ -314,9 +316,10 @@ export function ReadingPanel({
                         borderColor: ATLAS_PALETTE.limeBorder,
                         color: ATLAS_PALETTE.limeText,
                       }}
-                    >
-                      {label}
-                    </span>
+                      dangerouslySetInnerHTML={{
+                        __html: renderInlineMathToHtml(sanitizeExplanationText(label)),
+                      }}
+                    />
                   ))}
                 </div>
               </section>

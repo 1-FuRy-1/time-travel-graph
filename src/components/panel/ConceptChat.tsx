@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import { AlertTriangle, KeyRound, Loader2, MessageSquare, RefreshCw, Send } from "lucide-react";
 import { BracketButton } from "@/components/ui/BracketButton";
 import { detectRejectedKeyFromText, type RejectedKeyProvider } from "@/lib/api-key-errors";
-import { renderMathTextToHtml, sanitizeExplanationText } from "@/lib/math-render";
+import { renderInlineMathToHtml, renderMathTextToHtml, sanitizeExplanationText } from "@/lib/math-render";
 import { ATLAS_PALETTE } from "@/styles/atlas-tokens";
 import type { ChatMessage } from "@/types/drive";
 
@@ -47,6 +47,11 @@ export function ConceptChat({
   const lastAttempt = lastAttemptByConcept[conceptId] ?? "";
 
   const isKeyError = Boolean(error && (errorProvider || detectRejectedKeyFromText(error)));
+
+  const conceptLabelHtml = useMemo(
+    () => renderInlineMathToHtml(sanitizeExplanationText(conceptLabel)),
+    [conceptLabel]
+  );
 
   const renderedReplies = useMemo(() => {
     const out: Record<string, string> = {};
@@ -106,8 +111,10 @@ export function ConceptChat({
           className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wide"
           style={{ color: ATLAS_PALETTE.textMuted }}
         >
-          <MessageSquare className="h-3.5 w-3.5" />
-          Study chat · {conceptLabel}
+          <MessageSquare className="h-3.5 w-3.5 shrink-0" />
+          <span>
+            Study chat · <span dangerouslySetInnerHTML={{ __html: conceptLabelHtml }} />
+          </span>
         </h2>
         {saving && (
           <span
@@ -156,7 +163,7 @@ export function ConceptChat({
             ) : (
               <div key={msg.id} className="flex justify-start">
                 <div
-                  className="max-w-[92%] rounded-xl border px-3.5 py-2.5 text-[13.5px] leading-relaxed [&_p:first-child]:mt-0 [&_p:last-child]:mb-0"
+                  className="min-w-0 max-w-[92%] rounded-xl border px-3.5 py-2.5 text-[13.5px] leading-relaxed [&_p:first-child]:mt-0 [&_p:last-child]:mb-0"
                   style={{
                     backgroundColor: ATLAS_PALETTE.panelSurface,
                     borderColor: ATLAS_PALETTE.panelBorder,
@@ -170,7 +177,8 @@ export function ConceptChat({
         </div>
       ) : (
         <p className="mt-2 text-xs leading-relaxed" style={{ color: ATLAS_PALETTE.textMuted }}>
-          Ask a doubt about {conceptLabel} or any other concept in this graph.
+          Ask a doubt about <span dangerouslySetInnerHTML={{ __html: conceptLabelHtml }} /> or any
+          other concept in this graph.
         </p>
       )}
 

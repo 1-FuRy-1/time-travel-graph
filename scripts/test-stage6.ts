@@ -287,9 +287,9 @@ async function main() {
     assert.ok(planText.includes(line), `Plan text missing chat line: ${line}`);
   }
   assert.equal(STUDY_CHAT_PROMPT, expectedChatLines.join("\n"));
-  assert.equal(CHAT_PROMPT_VERSION, "chat-v2");
-  // Explanation prompt remains untouched
-  assert.equal(EXPLANATION_PROMPT_VERSION, "explain-v3");
+  assert.equal(CHAT_PROMPT_VERSION, "chat-v3");
+  // Explanation prompt remains untouched (except math formatting contract bump to explain-v4)
+  assert.equal(EXPLANATION_PROMPT_VERSION, "explain-v4");
   assert.ok(EXPLANATION_TUTOR_PROMPT.includes("two questions to check understanding."));
   // Short, direct chat rules replace the 6-part explanation order
   assert.ok(STUDY_CHAT_RULES.includes("under 150 words"));
